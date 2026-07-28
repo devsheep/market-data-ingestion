@@ -8,9 +8,8 @@ class ImportTradesAction
 {
     public function execute(Request $request): array
     {
-        // TODO: implement massive CSV import logic here.
-        // The controller will delegate the import request to this action.
-
+        
+        ImportCsvJob::dispatch($request->file('file')->store('imports'));
         return [
             'status' => 'pending',
             'imported' => 0,
