@@ -7,18 +7,18 @@ COPY composer.json composer.lock ./
 RUN composer install \
     --no-dev \
     --prefer-dist \
-    --no-scripts \
-    --no-interaction \
-    --optimize-autoloader
+    --no-scripts
 
-FROM php:8.3-fpm AS production
+FROM php:8.4-fpm AS production
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get install -y \
+    git \
+    unzip \
+    zip \
     libzip-dev \
     libpng-dev \
-    libjpeg62-turbo-dev \
+    libjpeg-dev \
     libfreetype6-dev \
-    pkg-config \
     && docker-php-ext-configure gd \
        --with-freetype \
        --with-jpeg \
@@ -27,12 +27,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        bcmath \
        exif \
        gd \
-       zip \
-       pcntl \
-    && pecl install redis \
-    && docker-php-ext-enable redis \
-    && apt-get purge -y --auto-remove pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+       zip
+
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+RUN pecl install redis \
+    && docker-php-ext-enable redis
 
 WORKDIR /var/www
 
