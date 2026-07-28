@@ -3,19 +3,23 @@
 namespace App\Http\Controllers\Api;
 
 use App\Actions\ImportTradesAction;
+use App\Http\Requests\TradeImportRequest;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 
 class TradeImportController extends Controller
 {
-    public function store(Request $request, ImportTradesAction $importTradesAction): JsonResponse
-    {
-        $result = $importTradesAction->execute($request);
+    public function store(
+        TradeImportRequest $request, 
+        ImportTradesAction $importTradesAction
+    ): JsonResponse {
+
+        $importProcess = $importTradesAction->execute($request);
 
         return response()->json([
-            'message' => 'TODO: process trade import via action',
-            'result' => $result,
+            'status' => 202,
+            'result' => $importProcess->id,
+            'message' => 'Trade import initiated successfully',
         ]);
     }
 }

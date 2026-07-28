@@ -9,11 +9,11 @@ class ImportCsvJob implements ShouldQueue
 {
      use Dispatchable, Queueable;
 
-    public function __construct(public string $path ) {}
+    public function __construct(public ImportProcess $importProcess) {}
 
     public function handle()
     {
-        $file = fopen(storage_path('app/' . $this->path), 'r');
+        $file = fopen(storage_path('app/' . $this->importProcess->file_path), 'r');
 
         $jobs = [];
         $chunk = [];
