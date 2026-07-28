@@ -1,0 +1,8 @@
+/vendor
+/node_modules
+/storage
+/public/build
+/.git
+.env
+npm-debug.log
+yarn-error.log
