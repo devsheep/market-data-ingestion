@@ -29,3 +29,5 @@ Homestead.json
 .phpactor.json
 auth.json
 doc.md
+docker.md
+docker-commands.md

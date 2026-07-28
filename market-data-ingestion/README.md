@@ -14,11 +14,237 @@ La strategia degli indici è pensata per rendere efficienti le aggregazioni e le
 
 Non ho creato pre-aggregazioni o view materializzate direttamente in queste migrazioni, perché la logica di import e query può variare in base ai requisiti di aggiornamento; tuttavia, lo schema è pronto per aggiungere facilmente una tabella di aggregazione separata o una view materializzata in futuro se necessario.
 
-## Avvio Docker
+# Quick Start Guide
 
-Questo progetto è configurato per eseguire Laravel e MySQL in Docker usando Docker Compose.
+## Requisiti
 
-- `docker compose up --build`
+Assicurarsi di avere installato:
+
+* Docker
+* Docker Compose
+
+Verificare:
+
+```bash
+docker --version
+docker compose version
+```
+
+---
+
+
+# Primo avvio progetto
+
+
+## 1. Clonare il repository
+
+```bash
+git clone <repository-url>
+
+cd <project-folder>
+```
+
+---
+
+## 2. Configurare ambiente Laravel
+
+Creare il file `.env`:
+
+```bash
+cp .env.example .env
+```
+
+Configurare le variabili principali:
+
+```env
+DB_HOST=mysql
+DB_DATABASE=laravel
+DB_USERNAME=laravel
+DB_PASSWORD=secret
+
+REDIS_HOST=redis
+QUEUE_CONNECTION=redis
+CACHE_STORE=redis
+SESSION_DRIVER=redis
+```
+
+---
+
+## 3. Build dei container
+
+```bash
+docker compose build
+```
+
+---
+
+## 4. Avviare l'ambiente
+
+```bash
+docker compose up -d
+```
+
+Controllare lo stato:
+
+```bash
+docker compose ps
+```
+
+---
+
+## 5. Installare dipendenze PHP
+
+```bash
+docker compose exec app composer install
+```
+
+---
+
+## 6. Generare chiave Laravel
+
+```bash
+docker compose exec app php artisan key:generate
+```
+
+---
+
+## 7. Creare database
+
+```bash
+docker compose exec app php artisan migrate
+```
+
+---
+
+## 8. Installare dipendenze frontend
+
+```bash
+docker compose exec node npm install
+```
+
+---
+
+## 9. Avviare Vue/Vite
+
+```bash
+docker compose exec node npm run dev
+```
+
+---
+
+# Accesso applicazione
+
+Backend/API:
+
+```
+http://localhost:8080
+```
+
+API:
+
+```
+http://localhost:8080/api
+```
+
+Frontend Vite:
+
+```
+http://localhost:5173
+```
+
+---
+
+# Sviluppo
+
+Avviare il progetto:
+
+```bash
+docker compose up -d
+```
+
+Avviare frontend:
+
+```bash
+docker compose exec node npm run dev
+```
+
+Visualizzare i log:
+
+```bash
+docker compose logs -f
+```
+
+Terminare:
+
+```bash
+docker compose stop
+```
+
+---
+
+# Reset completo ambiente
+
+⚠️ Cancella database e dati Redis.
+
+```bash
+docker compose down -v
+
+docker compose build --no-cache
+
+docker compose up -d
+```
+
+Poi ripetere:
+
+```bash
+docker compose exec app composer install
+
+docker compose exec app php artisan migrate
+
+docker compose exec node npm install
+```
+
+---
+
+# Container principali
+
+| Container | Responsabilità         |
+| --------- | ---------------------- |
+| app       | Laravel + PHP 8.3      |
+| nginx     | Web server             |
+| mysql     | Database               |
+| redis     | Cache, sessioni e code |
+| worker    | Laravel Queue Worker   |
+| node      | Vue.js + Vite          |
+
+---
+
+## Troubleshooting rapido
+
+Vedere container attivi:
+
+```bash
+docker compose ps
+```
+
+Log Laravel:
+
+```bash
+docker compose logs -f app
+```
+
+Log Queue Worker:
+
+```bash
+docker compose logs -f worker
+```
+
+Entrare nel container Laravel:
+
+```bash
+docker compose exec app bash
+```
+
 
 L'app Laravel sarà disponibile su:
 

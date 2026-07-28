@@ -1,44 +1,109 @@
-version: '3.9'
-
 services:
   app:
     build:
       context: .
-      dockerfile: Dockerfile
-    container_name: mdi_app
-    ports:
-      - '8000:8000'
+      dockerfile: docker/php/Dockerfile
+      target: production
+    container_name: laravel_app
+    restart: unless-stopped
+    working_dir: /var/www
     environment:
       APP_ENV: local
       APP_DEBUG: 'true'
-      APP_KEY: 'base64:lEMPOi0v+qD4hlvVRYlekcjGdnXa9D9RMniu7l68E1s='
-      APP_URL: 'http://localhost:8000'
+      APP_URL: 'http://localhost'
       DB_CONNECTION: mysql
-      DB_HOST: db
+      DB_HOST: mysql
       DB_PORT: '3306'
       DB_DATABASE: laravel
       DB_USERNAME: laravel
       DB_PASSWORD: secret
-      VITE_APP_NAME: 'Market Data Ingestion'
-    depends_on:
-      - db
     volumes:
-      - ./:/var/www/html:cached
-    command: sh -lc 'until mysqladmin ping -h db -uroot -p$MYSQL_ROOT_PASSWORD --silent; do sleep 2; done; php artisan migrate --force && php artisan serve --host=0.0.0.0 --port=8000'
+      - .:/var/www:cached
+      - vendor_data:/var/www/vendor
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - laravel
 
-  db:
-    image: mysql:8.1
-    container_name: mdi_db
+  worker:
+    build:
+      context: .
+      dockerfile: docker/php/Dockerfile
+      target: production
+    container_name: laravel_worker
+    restart: unless-stopped
+    working_dir: /var/www
+    command: php artisan queue:work --tries=3 --timeout=120
+    environment:
+      APP_ENV: local
+      APP_DEBUG: 'true'
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: '3306'
+      DB_DATABASE: laravel
+      DB_USERNAME: laravel
+      DB_PASSWORD: secret
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ''
+    volumes:
+      - .:/var/www:cached
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - laravel
+
+  nginx:
+    image: nginx:1.28
+    container_name: laravel_nginx
+    ports:
+      - '8080:80'
+    volumes:
+      - .:/var/www:cached
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app
+    networks:
+      - laravel
+
+  mysql:
+    image: mysql:8.4
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: laravel
       MYSQL_USER: laravel
       MYSQL_PASSWORD: secret
-    ports:
-      - '3306:3306'
     volumes:
-      - db_data:/var/lib/mysql
+      - mysql_data:/var/lib/mysql
+    networks:
+      - laravel
+
+  redis:
+    image: redis:8-alpine
+    container_name: laravel_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    networks:
+      - laravel
+
+  node:
+    image: node:22
+    container_name: laravel_node
+    working_dir: /var/www
+    volumes:
+      - .:/var/www:cached
+    command: tail -f /dev/null
+    networks:
+      - laravel
 
 volumes:
-  db_data:
+  mysql_data:
+  redis_data:
+  vendor_data:
+
+networks:
+  laravel:
