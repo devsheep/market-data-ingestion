@@ -22,7 +22,6 @@ use Illuminate\Support\Carbon;
 #[Fillable(['instrument_id', 'price', 'quantity', 'executed_at'])]
 class Trade extends Model
 {
-    /** @use HasFactory<TradeFactory> */
     use HasFactory;
 
     protected function casts(): array

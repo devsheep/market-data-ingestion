@@ -1,10 +1,5 @@
-import { createInertiaApp } from '@inertiajs/vue3';
+import '../css/app.css';
+import { createApp } from 'vue';
+import Welcome from './pages/Welcome.vue';
 
-const appName = import.meta.env.VITE_APP_NAME || 'Laravel';
-
-createInertiaApp({
-    title: (title) => (title ? `${title} - ${appName}` : appName),
-    progress: {
-        color: '#4B5563',
-    },
-});
+createApp(Welcome).mount('#app');
