@@ -1,5 +1,37 @@
 # market-data-ingestion
 
+## Start del progetto
+
+1. Clona il repository
+
+2. Copia il file di configurazione
+cp .env.example .env
+
+3. Avvia i container
+docker compose up -d --build
+
+4. Installa le dipendenze PHP
+docker compose exec app composer install
+
+5. Genera la chiave di Laravel
+docker compose exec app php artisan key:generate
+
+6. Esegui le migration
+docker compose exec app php artisan migrate
+
+7. Popola il database con i dati iniziali
+docker compose exec app php artisan db:seed
+
+8. (Oppure, in un unico comando)
+docker compose exec app php artisan migrate:fresh --seed
+
+9. Avvia il queue worker
+docker compose exec app php artisan queue:work
+
+10. L'app è pronta
+Frontend: http://localhost:8080, 
+Backend API: http://localhost:8000
+
 ## Database
 
 Per questo progetto ho creato due tabelle principali: `instruments` e `trades`.

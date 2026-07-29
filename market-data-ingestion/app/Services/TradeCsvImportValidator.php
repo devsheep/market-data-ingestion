@@ -119,8 +119,8 @@ class TradeCsvValidator
     ): void {
 
         if (
-            !is_numeric($row['quanitity']) ||
-            $row['quanitity'] < 0
+            !is_numeric($row['quantity']) ||
+            $row['quantity'] < 0
         ) {
 
             throw new RuntimeException(
