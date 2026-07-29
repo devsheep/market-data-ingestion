@@ -4,6 +4,7 @@ namespace App\Http\Requests;
 
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use RuntimeException;
 
 class TradeImportRequest extends FormRequest
 {
@@ -22,15 +23,21 @@ class TradeImportRequest extends FormRequest
      */
     public function rules(): array
     {
+        $maxUploadSize = config(
+            'imports.trade_csv.max_upload_size_kb',
+            524288,
+        );
+
+        if (! is_int($maxUploadSize)) {
+            throw new RuntimeException('Trade import upload limit must be an integer');
+        }
+
         return [
             'file' => [
                 'required',
                 'file',
                 'mimes:csv,txt',
-                'max:'.(int) config(
-                    'imports.trade_csv.max_upload_size_kb',
-                    524288,
-                ),
+                'max:'.$maxUploadSize,
             ],
         ];
     }

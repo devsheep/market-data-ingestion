@@ -840,7 +840,9 @@ Sono stati verificati inoltre:
 - import reale di 10.000 trade attraverso Nginx, Redis e un pool di quattro
   worker, con chunk distribuiti tra tutte le repliche, fino al bulk insert
   MySQL, all'upsert incrementale degli aggregati, all'invalidazione della cache
-  e alla cancellazione del file temporaneo.
+  e alla cancellazione del file temporaneo;
+- riconsegna manuale dello stesso chunk su MySQL reale dopo il cleanup del CSV:
+  ricevuta, trade, errori, contatori e aggregati sono rimasti invariati.
 
 ## Ruolo dell'intelligenza artificiale
 
