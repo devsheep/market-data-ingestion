@@ -1,0 +1,12 @@
+<?php
+
+use App\Http\Controllers\Api\InstrumentController;
+use App\Http\Controllers\Api\InstrumentStatsController;
+use App\Http\Controllers\Api\TradeImportController;
+use Illuminate\Support\Facades\Route;
+
+Route::apiResource('instruments', InstrumentController::class);
+
+Route::post('/trades/import', [TradeImportController::class, 'store'])
+    ->middleware('throttle:5,1');
+Route::get('/instruments/{instrument}/stats', [InstrumentStatsController::class, 'show']);
