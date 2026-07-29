@@ -2,9 +2,8 @@
 
 namespace App\Http\Requests;
 
-use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
-use App\DTO\InstrumentStatsFilter;
+use App\DTO\InstrumentsStatsFilter;
 use Carbon\Carbon;
 use App\Enums\Resolution;
 
@@ -45,9 +44,9 @@ class InstrumentsStatsRequest extends FormRequest
         ];
     }
     
-    public function toDto(): InstrumentStatsFilter
+    public function toDto(): InstrumentsStatsFilter
     {
-        return new InstrumentStatsFilter(
+        return new InstrumentsStatsFilter(
             from: $this->from
                 ? Carbon::parse($this->from)
                 : null,
