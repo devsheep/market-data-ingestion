@@ -3,12 +3,23 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
+use RuntimeException;
 
 class InstrumentStatsCacheVersion
 {
     public function current(int $instrumentId): int
     {
-        return (int) Cache::get($this->key($instrumentId), 0);
+        $version = Cache::get($this->key($instrumentId), 0);
+
+        if (is_int($version)) {
+            return $version;
+        }
+
+        if (is_string($version) && ctype_digit($version)) {
+            return intval($version);
+        }
+
+        throw new RuntimeException('Instrument statistics cache version must be an integer');
     }
 
     /** @param list<int> $instrumentIds */

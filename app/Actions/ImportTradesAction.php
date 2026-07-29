@@ -27,7 +27,12 @@ class ImportTradesAction
         $file = $request->file('file');
         $this->validateHeaders($file);
 
-        $disk = (string) config('filesystems.default', 'local');
+        $disk = config('filesystems.default', 'local');
+
+        if (! is_string($disk) || $disk === '') {
+            throw new RuntimeException('Default filesystem disk must be a non-empty string');
+        }
+
         $filePath = Storage::disk($disk)->putFileAs(
             'imports',
             $file,
@@ -94,16 +99,18 @@ class ImportTradesAction
 
     private function dispatchBatch(ImportProcess $importProcess): void
     {
-        $importProcessId = (int) $importProcess->getKey();
+        $importProcessId = $importProcess->id;
+        $queue = config('imports.trade_csv.queue', 'trade-imports');
+
+        if (! is_string($queue) || $queue === '') {
+            throw new RuntimeException('Trade import queue must be a non-empty string');
+        }
 
         Bus::batch([
             new ImportCsvJob($importProcessId),
         ])
             ->name("Trade CSV import {$importProcessId}")
-            ->onQueue((string) config(
-                'imports.trade_csv.queue',
-                'trade-imports',
-            ))
+            ->onQueue($queue)
             ->then(function (Batch $batch) use ($importProcessId): void {
                 $process = ImportProcess::find($importProcessId);
 

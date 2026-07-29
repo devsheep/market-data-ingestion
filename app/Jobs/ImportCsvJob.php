@@ -60,10 +60,13 @@ class ImportCsvJob implements ShouldQueue
         }
 
         $totalRows = 0;
-        $chunkSize = max(
-            1,
-            (int) config('imports.trade_csv.chunk_size', 1000),
-        );
+        $configuredChunkSize = config('imports.trade_csv.chunk_size', 1000);
+
+        if (! is_int($configuredChunkSize)) {
+            throw new RuntimeException('CSV chunk size must be an integer');
+        }
+
+        $chunkSize = max(1, $configuredChunkSize);
 
         $this->rows($stream)
             ->chunk($chunkSize)
@@ -83,7 +86,7 @@ class ImportCsvJob implements ShouldQueue
 
                 $totalRows += $rows->count();
                 $batch->add(new ProcessCsvChunkJob(
-                    (int) $process->getKey(),
+                    $process->id,
                     $first['start_offset'],
                     $last['end_offset'],
                     $first['line'],
