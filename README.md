@@ -164,6 +164,26 @@ Esempio con un file da 2.500 righe, chunk da 1.000 e quattro worker:
 | `ProcessCsvChunkJob` | 3 | Elaborano rispettivamente 1.000, 1.000 e 500 righe. |
 | Worker | 4 | Uno esegue inizialmente il loader; le repliche libere iniziano subito i chunk. |
 
+Con 10.000 righe dati e chunk da 1.000 vengono invece prodotti esattamente
+dieci `ProcessCsvChunkJob`, oltre al singolo loader. Tutti gli undici job
+appartengono allo stesso batch e vengono pubblicati sulla stessa queue
+`trade-imports`: non esiste una queue per chunk o per worker.
+
+```text
+10.000 righe
+    -> 10 byte range
+    -> 10 ProcessCsvChunkJob
+    -> 1 queue Redis: trade-imports
+    -> pool di worker concorrenti
+```
+
+Ogni worker esegue un solo job alla volta. Quando termina, riserva il prossimo
+job disponibile dalla queue che sta già ascoltando; non cerca una diversa
+“prima coda libera”. Con quattro worker possono essere elaborati al massimo
+quattro chunk contemporaneamente. Durante la discovery uno dei quattro può
+essere ancora occupato dal loader, lasciando inizialmente tre consumer per i
+chunk; conclusa la scansione, anche il loader torna a consumare chunk.
+
 Il parallelismo è dinamico: Redis assegna il prossimo job alla prima replica
 libera. Non esiste una relazione fissa tra numero di chunk e numero di worker.
 Il disco Laravel usato per l'import deve essere condiviso tra le repliche e
