@@ -806,8 +806,8 @@ Copertura funzionale attuale:
 Stato verificato:
 
 ```text
-16 test passati
-111 asserzioni
+17 test passati
+124 asserzioni
 PHPStan livello 7: 0 errori
 Pint: pass
 ```

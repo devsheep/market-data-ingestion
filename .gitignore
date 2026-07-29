@@ -31,3 +31,6 @@ auth.json
 doc.md
 docker.md
 docker-commands.md
+
+# Personal study material: intentionally kept outside version control.
+/.private/

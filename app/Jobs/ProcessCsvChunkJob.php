@@ -2,8 +2,8 @@
 
 namespace App\Jobs;
 
-use App\Models\ImportError;
 use App\Models\ImportChunk;
+use App\Models\ImportError;
 use App\Models\ImportProcess;
 use App\Models\Instrument;
 use App\Models\Trade;
