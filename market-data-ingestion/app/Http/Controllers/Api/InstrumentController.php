@@ -3,49 +3,59 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Instrument;
+use App\Actions\ShowInstrumentAction;
+use App\Http\Requests\StoreInstrumentRequest;
+use App\Http\Requests\UpdateInstrumentRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Services\InstrumentService;
+use App\Http\Requests\InstrumentIndexRequest;
 
 class InstrumentController extends Controller
 {
-    public function index(Request $request): JsonResponse
+    public function __construct(
+        private InstrumentService $instrumentService
+    ) {}
+
+    public function index(InstrumentIndexRequest $request): JsonResponse
     {
-        return response()->json([
-            'message' => 'TODO: return paginated list of instruments with filtering and ordering',
-            'filters' => $request->query(),
-        ]);
+        $instruments = $this->instrumentService->search(
+            $request->toDto()
+        );
+
+        return response()->json($instruments);
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(StoreInstrumentRequest $request): JsonResponse
     {
-        return response()->json([
-            'message' => 'TODO: create a new instrument',
-            'payload' => $request->all(),
-        ]);
+        $instrument = Instrument::create($request->validated());
+
+        return response()->json($instrument, 201);
     }
 
-    public function show(string $id): JsonResponse
+    public function show(Instrument $instrument, ShowInstrumentAction $action): JsonResponse
     {
-        return response()->json([
-            'message' => 'TODO: return instrument detail',
-            'id' => $id,
-        ]);
+        $payload = $action->execute($instrument);
+
+        return response()->json($payload);
     }
 
-    public function update(Request $request, string $id): JsonResponse
+    public function update(UpdateInstrumentRequest $request, string $id): JsonResponse
     {
-        return response()->json([
-            'message' => 'TODO: update instrument',
-            'id' => $id,
-            'payload' => $request->all(),
-        ]);
+        $instrument = Instrument::findOrFail($id);
+
+        $instrument->update($request->validated());
+
+        return response()->json($instrument);
     }
 
     public function destroy(string $id): JsonResponse
     {
-        return response()->json([
-            'message' => 'TODO: delete instrument',
-            'id' => $id,
-        ]);
+        $instrument = Instrument::findOrFail($id);
+
+        $instrument->delete();
+
+        return response()->json(null, 204);
     }
 }
