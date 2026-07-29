@@ -2,20 +2,20 @@
 
 namespace App\Actions;
 
-use App\DTO\InstrumentStatsFilter;
+use App\DTO\InstrumentsStatsFilter;
 use App\Models\Instrument;
-use App\Services\InstrumentStatsService;
+use App\Services\InstrumentsStatsService;
 use Illuminate\Support\Facades\Cache;
 
 class InstrumentsStatsAction
 {
     public function __construct(
-        private InstrumentStatsService $statsService
+        private InstrumentsStatsService $statsService
     ) {}
 
     public function execute(
         Instrument $instrument,
-        InstrumentStatsFilter $filter
+        InstrumentsStatsFilter $filter
     ): array {
         $key = $this->cacheKey(
             $instrument,
@@ -31,8 +31,8 @@ class InstrumentsStatsAction
                 $filter
             ) {
 
-                return $this->calculator
-                    ->calculate(
+                return $this->statsService
+                    ->get(
                         $instrument,
                         $filter
                     );
@@ -42,7 +42,7 @@ class InstrumentsStatsAction
 
     private function cacheKey(
         Instrument $instrument,
-        InstrumentStatsFilter $filter
+        InstrumentsStatsFilter $filter
     ): string {
 
         return implode(':', [

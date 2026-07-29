@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use App\Models\InstrumentStatistic;
 
 /**
  * @property int $id
@@ -26,5 +27,10 @@ class Instrument extends Model
     public function trades(): HasMany
     {
         return $this->hasMany(Trade::class);
+    }
+
+    public function statistics(): HasMany
+    {
+        return $this->hasMany(InstrumentStatistic::class);
     }
 }

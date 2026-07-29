@@ -2,10 +2,10 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Actions\InstrumentsStatsAction;
+use App\Services\InstrumentsStatsService;
+use App\Models\Instrument;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\InstrumentsStatsRequest;
-use App\Models\Instrument;
 use Illuminate\Http\JsonResponse;
 
 class InstrumentStatsController extends Controller
@@ -13,18 +13,21 @@ class InstrumentStatsController extends Controller
      public function show(
         InstrumentsStatsRequest $request,
         Instrument $instrument,
-        InstrumentsStatsAction $action
+        InstrumentsStatsService $service
     ): JsonResponse {
 
-        $stats = $action->execute(
+        $stats = $service->get(
             $instrument,
             $request->toDto()
         );
 
         return response()->json([
             'id' => $instrument->id,
-            'instrument' => $instrument->symbol,
-            'statistics' => $stats,
+            'instrument' =>
+                $instrument->symbol,
+
+            'statistics' =>
+                $stats
         ]);
     }
 }

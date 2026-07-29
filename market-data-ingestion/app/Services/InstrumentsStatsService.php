@@ -2,131 +2,92 @@
 
 namespace App\Services;
 
-use App\DTO\InstrumentStatsFilter;
+use App\DTO\InstrumentsStatsFilter;
 use App\Models\Instrument;
+use Illuminate\Support\Facades\Cache;
 
-class InstrumentStatsService
+class InstrumentsStatsService
 {
-    public function getStats(
+    public function get(
         Instrument $instrument,
-        InstrumentStatsFilter $filter
+        InstrumentsStatsFilter $filter
     ): array {
 
-        $query = $instrument
-            ->trades()
+        $cacheKey =
+            "instrument:"
+            .$instrument->id
+            .":stats:"
+            . $filter->groupBy->value;
+
+
+        $statistics = Cache::remember(
+            $cacheKey,
+            now()->addHours(6),
+            function () use (
+                $instrument,
+                $filter
+            ) {
+
+                return $instrument
+                    ->statistics()
+                    ->where(
+                        'resolution',
+                        $filter->groupBy->value
+                    )
+                    ->orderBy('period')
+                    ->get();
+            }
+        );
+
+        return $statistics
+
             ->when(
                 $filter->from,
-                fn($q) =>
-                    $q->where(
-                        'executed_at',
+                fn($collection) =>
+                    $collection->where(
+                        'period',
                         '>=',
                         $filter->from
                     )
             )
+
             ->when(
                 $filter->to,
-                fn($q) =>
-                    $q->where(
-                        'executed_at',
+                fn($collection) =>
+                    $collection->where(
+                        'period',
                         '<=',
                         $filter->to
                     )
-            );
+            )
 
+            ->map(function ($row) {
 
-        if ($filter->groupBy) {
-            return $this->grouped(
-                $query,
-                $filter->groupBy
-            );
-        }
+                return [
 
-        return [
-            $this->aggregate($query)
-        ];
-    }
+                    'period' =>
+                        $row->period,
 
+                    'trades' =>
+                        $row->trades,
 
+                    'volume' =>
+                        $row->total_volume,
 
-    private function aggregate($query)
-    {
-        return $query
-            ->selectRaw('
+                    'min_price' =>
+                        $row->min_price,
 
-                COUNT(*) as trades,
+                    'max_price' =>
+                        $row->max_price,
 
-                SUM(quantity)
-                    as total_volume,
+                    'vwap' => $row->total_volume > 0
+                        ? $row->price_volume_sum / $row->total_volume
+                        : null,
+                ];
 
-                MIN(price)
-                    as min_price,
-
-                MAX(price)
-                    as max_price,
-
-                AVG(price)
-                    as avg_price,
-
-                SUM(price * quantity)
-                    /
-                NULLIF(SUM(quantity),0)
-                    as vwap
-
-            ')
-            ->first();
-    }
-
-    private function grouped(
-        $query,
-        string $group
-    ) {
-
-        $dateExpression = match($group) {
-
-            'day' =>
-                "DATE(executed_at)",
-
-            'month' =>
-                "DATE_FORMAT(
-                    executed_at,
-                    '%Y-%m'
-                )",
-
-            'hour' =>
-                "DATE_FORMAT(
-                    executed_at,
-                    '%Y-%m-%d %H:00:00'
-                )",
-        };
-
-        return $query->selectRaw("
-                {$dateExpression}
-                as period,
-
-                COUNT(*) as trades,
-
-                SUM(quantity)
-                    as total_volume,
-
-                MIN(price)
-                    as min_price,
-
-                MAX(price)
-                    as max_price,
-
-                AVG(price)
-                    as avg_price,
-
-                SUM(price * quantity)
-                /
-                NULLIF(SUM(quantity),0)
-                    as vwap
-            ")
-
-            ->groupByRaw($dateExpression)
-
-            ->orderBy('period')
-
-            ->get();
+            })
+            ->values()
+            
+            ->all();
     }
 }

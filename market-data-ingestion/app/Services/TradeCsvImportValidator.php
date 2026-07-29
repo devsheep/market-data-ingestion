@@ -5,7 +5,7 @@ namespace App\Services\Csv;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
-class TradeCsvValidator
+class TradeCsvImportValidator
 {
     public function validateHeaders(
         $reader,

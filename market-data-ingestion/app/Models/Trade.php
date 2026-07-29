@@ -2,8 +2,6 @@
 
 namespace App\Models;
 
-use Database\Factories\TradeFactory;
-use Illuminate\Database\Eloquent\Attributes\CastWith;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;

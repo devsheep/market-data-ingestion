@@ -4,6 +4,9 @@ namespace App\Http\Requests;
 
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use App\DTO\InstrumentStatsFilter;
+use Carbon\Carbon;
+use App\Enums\Resolution;
 
 class InstrumentsStatsRequest extends FormRequest
 {
@@ -53,7 +56,9 @@ class InstrumentsStatsRequest extends FormRequest
                 ? Carbon::parse($this->to)
                 : null,
 
-            groupBy: $this->group_by
+            groupBy: Resolution::from(
+                $this->group('group_by') ?? 'day'
+            )
         );
     }
 }

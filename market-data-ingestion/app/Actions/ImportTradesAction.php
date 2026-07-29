@@ -2,16 +2,18 @@
 
 namespace App\Actions;
 
-use Illuminate\Http\Request;
 use App\Jobs\ImportCsvJob;
 use App\Models\ImportProcess;
 use App\Http\Requests\TradeImportRequest;
-use App\Services\TradeCsvValidator;
+use App\Services\Csv\TradeCsvImportValidator;
+use Dotenv\Store\File\Reader;
+use Illuminate\Container\Attributes\Storage;
+use Str;
 
 class ImportTradesAction
 {
     public function __construct(
-        private TradeCsvValidator $validator
+        private TradeCsvImportValidator $validator
     ) { }
 
     public function execute(TradeImportRequest $request): array

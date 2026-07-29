@@ -4,6 +4,9 @@ namespace App\Jobs;
 
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Events\Dispatchable;
+
+use App\Models\Trade;
 
 class ProcessCsvChunkJob implements ShouldQueue
 {

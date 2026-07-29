@@ -8,7 +8,6 @@ use App\Actions\ShowInstrumentAction;
 use App\Http\Requests\StoreInstrumentRequest;
 use App\Http\Requests\UpdateInstrumentRequest;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use App\Services\InstrumentService;
 use App\Http\Requests\InstrumentIndexRequest;
 

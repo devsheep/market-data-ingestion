@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Queries\InstrumentQuery;
 use App\DTO\InstrumentFilter;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 
 class InstrumentService
 {
@@ -14,10 +15,10 @@ class InstrumentService
     /**
      * Search instruments using provided filters and return a paginator.
      *
-     * @param array $filters
-     * @return \Illuminate\Contracts\Pagination\LengthAwarePaginator
+     * @param InstrumentFilter $filters
+     * @return LengthAwarePaginator
      */
-    public function search(InstrumentFilter $filters): \Illuminate\Contracts\Pagination\LengthAwarePaginator
+    public function search(InstrumentFilter $filters): LengthAwarePaginator
     {
         $perPage = max(1, min((int) $filters->perPage, 100));
 

@@ -2,11 +2,14 @@
 
 namespace App\DTO;
 
-class InstrumentStatsFilter
+use Carbon\Carbon;
+use App\Enums\Resolution;
+
+class InstrumentsStatsFilter
 {
     public function __construct(
-        public readonly $from,
-        public readonly $to,
-        public readonly $groupBy
+        public ?Carbon $from,
+        public ?Carbon $to,
+        public Resolution $groupBy
     ) {}
 }

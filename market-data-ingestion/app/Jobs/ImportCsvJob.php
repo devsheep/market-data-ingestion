@@ -2,8 +2,12 @@
 
 namespace App\Jobs;
 
+use Bus;
+use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
-use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Foundation\Events\Dispatchable;
+
+use App\Models\ImportProcess;
 
 class ImportCsvJob implements ShouldQueue
 {

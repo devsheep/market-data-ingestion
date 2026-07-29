@@ -242,7 +242,7 @@ docker compose exec node npm install
 
 | Container | Responsabilità         |
 | --------- | ---------------------- |
-| app       | Laravel + PHP 8.3      |
+| app       | Laravel + PHP 8.4      |
 | nginx     | Web server             |
 | mysql     | Database               |
 | redis     | Cache, sessioni e code |
