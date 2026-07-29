@@ -34,10 +34,11 @@ services:
       context: .
       dockerfile: docker/php/Dockerfile
       target: production
-    container_name: laravel_worker
     restart: unless-stopped
     working_dir: /var/www
-    command: php artisan queue:work --tries=3 --timeout=120
+    command: php artisan queue:work --queue=${TRADE_IMPORT_QUEUE:-trade-imports} --tries=3 --timeout=600
+    deploy:
+      replicas: ${TRADE_IMPORT_WORKERS:-4}
     environment:
       APP_ENV: local
       APP_DEBUG: 'true'

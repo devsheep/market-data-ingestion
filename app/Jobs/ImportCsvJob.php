@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\ImportProcess;
 use App\Services\Csv\TradeCsvImportValidator;
+use Generator;
 use Illuminate\Bus\Batchable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -11,6 +12,7 @@ use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\LazyCollection;
 use RuntimeException;
 
 class ImportCsvJob implements ShouldQueue
@@ -57,33 +59,85 @@ class ImportCsvJob implements ShouldQueue
             throw new RuntimeException('CSV loader must run inside a batch');
         }
 
-        $chunk = [];
-        $line = 1;
         $totalRows = 0;
+        $chunkSize = max(
+            1,
+            (int) config('imports.trade_csv.chunk_size', 1000),
+        );
 
-        while (($row = fgetcsv($stream, null, ',', '"', '')) !== false) {
-            $line++;
+        $this->rows($stream)
+            ->chunk($chunkSize)
+            ->each(function (LazyCollection $rows) use ($batch, $process, &$totalRows): bool {
+                if ($batch->cancelled()) {
+                    return false;
+                }
 
-            if ($row === [null]) {
-                continue;
-            }
+                /** @var array{line: int, start_offset: int, end_offset: int}|null $first */
+                $first = $rows->first();
+                /** @var array{line: int, start_offset: int, end_offset: int}|null $last */
+                $last = $rows->last();
 
-            $chunk[] = [
-                'line' => $line,
-                'data' => $row,
-            ];
-            $totalRows++;
+                if ($first === null || $last === null) {
+                    return true;
+                }
 
-            if (count($chunk) === 1000) {
-                $batch->add(new ProcessCsvChunkJob((int) $process->getKey(), $chunk));
-                $chunk = [];
-            }
-        }
+                $totalRows += $rows->count();
+                $batch->add(new ProcessCsvChunkJob(
+                    (int) $process->getKey(),
+                    $first['start_offset'],
+                    $last['end_offset'],
+                    $first['line'],
+                ));
 
-        if ($chunk !== []) {
-            $batch->add(new ProcessCsvChunkJob((int) $process->getKey(), $chunk));
-        }
+                return true;
+            });
 
         $process->update(['total_rows' => $totalRows]);
+    }
+
+    /**
+     * @param  resource  $stream
+     * @return LazyCollection<int, array{
+     *     line: int,
+     *     start_offset: int,
+     *     end_offset: int
+     * }>
+     */
+    private function rows($stream): LazyCollection
+    {
+        return LazyCollection::make(function () use ($stream): Generator {
+            $line = 1;
+
+            while (true) {
+                $startOffset = ftell($stream);
+
+                if ($startOffset === false) {
+                    throw new RuntimeException('Unable to read the CSV stream offset');
+                }
+
+                $row = fgetcsv($stream, null, ',', '"', '');
+
+                if ($row === false) {
+                    break;
+                }
+
+                $line++;
+                $endOffset = ftell($stream);
+
+                if ($endOffset === false) {
+                    throw new RuntimeException('Unable to read the CSV stream offset');
+                }
+
+                if ($row === [null]) {
+                    continue;
+                }
+
+                yield [
+                    'line' => $line,
+                    'start_offset' => $startOffset,
+                    'end_offset' => $endOffset,
+                ];
+            }
+        });
     }
 }

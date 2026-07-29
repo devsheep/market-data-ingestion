@@ -1,7 +1,14 @@
 <?php
 
+use App\Enums\Resolution;
+use App\Jobs\ProcessCsvChunkJob;
+use App\Models\ImportChunk;
 use App\Models\ImportProcess;
 use App\Models\Instrument;
+use App\Models\InstrumentStatistics;
+use App\Services\Csv\TradeCsvImportValidator;
+use App\Services\InstrumentStatisticsUpdater;
+use App\Services\InstrumentStatsCacheVersion;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 
@@ -57,4 +64,262 @@ it('rejects a CSV with invalid headers before creating an import', function () {
         ->assertJsonValidationErrors('file');
 
     $this->assertDatabaseCount('import_processes', 0);
+});
+
+it('streams rows across multiple queue chunks', function () {
+    $instrument = Instrument::factory()->create();
+    $rows = ['instrument_id,price,quantity,executed_at'];
+
+    for ($index = 0; $index < 1001; $index++) {
+        $rows[] = "{$instrument->id},100,2,2026-07-29 10:30:00";
+    }
+
+    $response = $this->post('/api/trades/import', [
+        'file' => UploadedFile::fake()->createWithContent(
+            'large-trades.csv',
+            implode("\n", $rows),
+        ),
+    ]);
+
+    $response
+        ->assertAccepted()
+        ->assertJsonPath('status', 'completed');
+
+    $process = ImportProcess::query()->findOrFail($response->json('id'));
+
+    expect($process->total_rows)->toBe(1001)
+        ->and($process->processed_rows)->toBe(1001)
+        ->and($process->failed_rows)->toBe(0)
+        ->and($process->chunks)->toHaveCount(2);
+
+    $this->assertDatabaseCount('trades', 1001);
+
+    $hour = InstrumentStatistics::query()
+        ->whereBelongsTo($instrument)
+        ->where('resolution', Resolution::HOUR)
+        ->sole();
+
+    expect($hour->trades)->toBe(1001)
+        ->and($hour->total_volume)->toBe(2002)
+        ->and($hour->price_volume_sum)->toBe('200200');
+});
+
+it('preserves CSV row numbers across offset-based chunks and blank lines', function () {
+    config(['imports.trade_csv.chunk_size' => 1]);
+
+    $instrument = Instrument::factory()->create();
+    $csv = implode("\n", [
+        'instrument_id,price,quantity,executed_at',
+        "{$instrument->id},100,2,2026-07-29 10:30:00",
+        '',
+        "{$instrument->id},100,-1,2026-07-29 10:31:00",
+    ]);
+
+    $response = $this->post('/api/trades/import', [
+        'file' => UploadedFile::fake()->createWithContent('offsets.csv', $csv),
+    ]);
+
+    $response
+        ->assertAccepted()
+        ->assertJsonPath('status', 'completed_with_errors');
+
+    $process = ImportProcess::query()->findOrFail($response->json('id'));
+
+    expect($process->total_rows)->toBe(2)
+        ->and($process->processed_rows)->toBe(1)
+        ->and($process->failed_rows)->toBe(1)
+        ->and($process->errors)->toHaveCount(1)
+        ->and($process->errors->first()?->row_number)->toBe(4);
+});
+
+it('does not duplicate a committed chunk when Redis delivers it again', function () {
+    $instrument = Instrument::factory()->create();
+    $csv = implode("\n", [
+        'instrument_id,price,quantity,executed_at',
+        "{$instrument->id},100,2,2026-07-29 10:30:00",
+        "{$instrument->id},100,-1,2026-07-29 10:31:00",
+    ]);
+
+    $response = $this->post('/api/trades/import', [
+        'file' => UploadedFile::fake()->createWithContent('idempotent.csv', $csv),
+    ]);
+
+    $response
+        ->assertAccepted()
+        ->assertJsonPath('status', 'completed_with_errors');
+
+    $process = ImportProcess::query()->findOrFail($response->json('id'));
+    $chunk = ImportChunk::query()->sole();
+
+    expect($chunk->total_rows)->toBe(2)
+        ->and($chunk->processed_rows)->toBe(1)
+        ->and($chunk->failed_rows)->toBe(1)
+        ->and($chunk->instrument_ids)->toBe([$instrument->id])
+        ->and($chunk->cache_invalidated_at)->not->toBeNull();
+
+    Storage::disk('test-imports')->assertMissing($process->file_path);
+
+    $cacheVersion = app(InstrumentStatsCacheVersion::class);
+    $versionBeforeRecovery = $cacheVersion->current((int) $instrument->id);
+    $chunk->update(['cache_invalidated_at' => null]);
+
+    $redeliveredJob = new ProcessCsvChunkJob(
+        (int) $process->getKey(),
+        $chunk->start_offset,
+        $chunk->end_offset,
+        $chunk->start_line,
+    );
+
+    app()->call([$redeliveredJob, 'handle']);
+
+    expect($process->refresh()->processed_rows)->toBe(1)
+        ->and($process->failed_rows)->toBe(1)
+        ->and($process->errors)->toHaveCount(1)
+        ->and($chunk->refresh()->cache_invalidated_at)->not->toBeNull()
+        ->and($cacheVersion->current((int) $instrument->id))
+        ->toBe($versionBeforeRecovery + 1);
+
+    $this->assertDatabaseCount('import_chunks', 1);
+    $this->assertDatabaseCount('trades', 1);
+    $this->assertDatabaseCount('import_errors', 1);
+
+    $hour = InstrumentStatistics::query()
+        ->whereBelongsTo($instrument)
+        ->where('resolution', Resolution::HOUR)
+        ->sole();
+
+    expect($hour->trades)->toBe(1)
+        ->and($hour->total_volume)->toBe(2)
+        ->and($hour->price_volume_sum)->toBe('200');
+
+    app()->call([$redeliveredJob, 'handle']);
+
+    expect($cacheVersion->current((int) $instrument->id))
+        ->toBe($versionBeforeRecovery + 1);
+});
+
+it('rolls back the chunk receipt and data before retrying a failed transaction', function () {
+    $instrument = Instrument::factory()->create();
+    $headers = 'instrument_id,price,quantity,executed_at';
+    $content = $headers."\n"
+        ."{$instrument->id},100,2,2026-07-29 10:30:00";
+    $filePath = 'imports/transaction-retry.csv';
+
+    Storage::disk('test-imports')->put($filePath, $content);
+
+    $process = ImportProcess::query()->create([
+        'disk' => 'test-imports',
+        'file_path' => $filePath,
+        'status' => 'processing',
+        'total_rows' => 1,
+    ]);
+
+    $job = new ProcessCsvChunkJob(
+        (int) $process->getKey(),
+        strlen($headers."\n"),
+        strlen($content),
+        2,
+    );
+
+    $failingUpdater = Mockery::mock(InstrumentStatisticsUpdater::class);
+    $failingUpdater
+        ->shouldReceive('update')
+        ->once()
+        ->andThrow(new RuntimeException('Simulated statistics failure'));
+
+    expect(fn () => $job->handle(
+        app(TradeCsvImportValidator::class),
+        $failingUpdater,
+        app(InstrumentStatsCacheVersion::class),
+    ))->toThrow(RuntimeException::class, 'Simulated statistics failure');
+
+    expect($process->refresh()->processed_rows)->toBe(0)
+        ->and($process->failed_rows)->toBe(0);
+
+    $this->assertDatabaseCount('import_chunks', 0);
+    $this->assertDatabaseCount('trades', 0);
+    $this->assertDatabaseCount('instrument_statistics', 0);
+
+    $job->handle(
+        app(TradeCsvImportValidator::class),
+        app(InstrumentStatisticsUpdater::class),
+        app(InstrumentStatsCacheVersion::class),
+    );
+
+    expect($process->refresh()->processed_rows)->toBe(1)
+        ->and($process->failed_rows)->toBe(0);
+
+    $this->assertDatabaseCount('import_chunks', 1);
+    $this->assertDatabaseCount('trades', 1);
+    $this->assertDatabaseCount('instrument_statistics', 3);
+});
+
+it('updates every statistics resolution and invalidates cached analytics', function () {
+    $instrument = Instrument::factory()->create();
+    $statsUrl = "/api/instruments/{$instrument->id}/stats?group_by=hour";
+
+    $this->getJson($statsUrl)
+        ->assertOk()
+        ->assertJsonCount(0, 'statistics');
+
+    $firstCsv = implode("\n", [
+        'instrument_id,price,quantity,executed_at',
+        "{$instrument->id},100,2,2026-07-29 10:15:00",
+        "{$instrument->id},200,3,2026-07-29 10:45:00",
+    ]);
+
+    $this->post('/api/trades/import', [
+        'file' => UploadedFile::fake()->createWithContent('first.csv', $firstCsv),
+    ])
+        ->assertAccepted()
+        ->assertJsonPath('status', 'completed');
+
+    expect(InstrumentStatistics::query()->count())->toBe(3);
+
+    foreach (Resolution::cases() as $resolution) {
+        $statistics = InstrumentStatistics::query()
+            ->whereBelongsTo($instrument)
+            ->where('resolution', $resolution)
+            ->sole();
+
+        expect($statistics->trades)->toBe(2)
+            ->and($statistics->total_volume)->toBe(5)
+            ->and($statistics->price_volume_sum)->toBe('800')
+            ->and($statistics->min_price)->toBe(100)
+            ->and($statistics->max_price)->toBe(200);
+    }
+
+    $this->getJson($statsUrl)
+        ->assertOk()
+        ->assertJsonPath('statistics.0.trades', 2)
+        ->assertJsonPath('statistics.0.vwap', 160);
+
+    $secondCsv = implode("\n", [
+        'instrument_id,price,quantity,executed_at',
+        "{$instrument->id},50,5,2026-07-29 10:30:00",
+    ]);
+
+    $this->post('/api/trades/import', [
+        'file' => UploadedFile::fake()->createWithContent('second.csv', $secondCsv),
+    ])
+        ->assertAccepted()
+        ->assertJsonPath('status', 'completed');
+
+    expect(InstrumentStatistics::query()->count())->toBe(3);
+
+    $hour = InstrumentStatistics::query()
+        ->whereBelongsTo($instrument)
+        ->where('resolution', Resolution::HOUR)
+        ->sole();
+
+    expect($hour->trades)->toBe(3)
+        ->and($hour->total_volume)->toBe(10)
+        ->and($hour->price_volume_sum)->toBe('1050')
+        ->and($hour->min_price)->toBe(50)
+        ->and($hour->max_price)->toBe(200);
+
+    $this->getJson($statsUrl)
+        ->assertOk()
+        ->assertJsonPath('statistics.0.trades', 3)
+        ->assertJsonPath('statistics.0.vwap', 105);
 });

@@ -6,6 +6,7 @@ COPY composer.json composer.lock ./
 
 RUN composer install \
     --no-dev \
+    --ignore-platform-req=ext-bcmath \
     --prefer-dist \
     --no-scripts
 
@@ -34,6 +35,8 @@ COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 RUN pecl install redis \
     && docker-php-ext-enable redis
+
+COPY docker/php/uploads.ini /usr/local/etc/php/conf.d/uploads.ini
 
 WORKDIR /var/www
 

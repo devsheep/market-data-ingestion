@@ -59,6 +59,20 @@ class ImportTradesAction
 
     private function validateHeaders(UploadedFile $file): void
     {
+        $headers = $this->readHeaders($file);
+
+        try {
+            $this->validator->validateHeaders($headers);
+        } catch (RuntimeException $exception) {
+            throw ValidationException::withMessages([
+                'file' => $exception->getMessage(),
+            ]);
+        }
+    }
+
+    /** @return list<string|null> */
+    private function readHeaders(UploadedFile $file): array
+    {
         $stream = fopen($file->getRealPath(), 'r');
 
         if ($stream === false) {
@@ -72,13 +86,7 @@ class ImportTradesAction
                 throw new RuntimeException('CSV file is empty');
             }
 
-            try {
-                $this->validator->validateHeaders($headers);
-            } catch (RuntimeException $exception) {
-                throw ValidationException::withMessages([
-                    'file' => $exception->getMessage(),
-                ]);
-            }
+            return $headers;
         } finally {
             fclose($stream);
         }
@@ -92,6 +100,10 @@ class ImportTradesAction
             new ImportCsvJob($importProcessId),
         ])
             ->name("Trade CSV import {$importProcessId}")
+            ->onQueue((string) config(
+                'imports.trade_csv.queue',
+                'trade-imports',
+            ))
             ->then(function (Batch $batch) use ($importProcessId): void {
                 $process = ImportProcess::find($importProcessId);
 

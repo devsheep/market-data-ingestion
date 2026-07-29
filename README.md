@@ -8,12 +8,11 @@ di scrittura massiva dei trade dal percorso di lettura delle statistiche,
 utilizzando batch, code Redis, inserimenti SQL per chunk, una tabella di
 aggregazione e cache applicativa.
 
-> **Stato della tabella analytics**
+> **Consistenza degli analytics**
 >
-> `instrument_statistics` è presente ed è già utilizzata dalle API di lettura,
-> ma il suo aggiornamento dopo un import non è ancora implementato. Di
-> conseguenza un CSV aggiorna `trades`, non gli aggregati né la relativa cache.
-> Questa è l'unica parte intenzionalmente lasciata come evoluzione futura.
+> Ogni chunk importato aggiorna `trades` e `instrument_statistics` nella stessa
+> transazione. Dopo il commit viene incrementata la versione della cache per
+> ciascuno strumento coinvolto, rendendo subito visibili i nuovi analytics.
 
 ## Indice
 
@@ -48,9 +47,10 @@ aggregazione e cache applicativa.
 
 ## Architettura generale
 
-L'ambiente locale è composto da sei servizi Docker. Il client comunica soltanto
-con Nginx e, durante lo sviluppo frontend, con Vite. MySQL e Redis non espongono
-porte verso l'host.
+L'ambiente locale contiene sei definizioni di servizio Docker. Il servizio
+`worker` viene avviato per default con quattro repliche, quindi lo stack completo
+occupa nove container. Il client comunica soltanto con Nginx e, durante lo
+sviluppo frontend, con Vite. MySQL e Redis non espongono porte verso l'host.
 
 ```mermaid
 flowchart LR
@@ -59,7 +59,7 @@ flowchart LR
     App[Laravel / PHP-FPM :9000]
     Node[Vite :5173]
     Redis[(Redis)]
-    Worker[Laravel queue worker]
+    Workers[Laravel worker pool x4]
     MySQL[(MySQL 8.4)]
     Storage[(Shared local storage)]
 
@@ -68,10 +68,10 @@ flowchart LR
     Client -.->|HMR e asset dev| Node
     App -->|Eloquent / Query Builder| MySQL
     App -->|queue, cache, sessioni| Redis
-    Redis -->|job disponibili| Worker
-    Worker -->|bulk insert e stato import| MySQL
+    Redis -->|queue trade-imports| Workers
+    Workers -->|bulk insert, aggregati e stato import| MySQL
     App -->|salva CSV| Storage
-    Worker -->|legge ed elimina CSV| Storage
+    Workers -->|lettura concorrente per byte range| Storage
 ```
 
 ### Responsabilità dei servizi
@@ -80,14 +80,16 @@ flowchart LR
 | --- | --- |
 | `nginx` | Espone `localhost:8080`, serve i file pubblici e inoltra PHP a `app:9000`. |
 | `app` | Esegue PHP-FPM e l'applicazione Laravel; gestisce richieste REST, validazione, dispatch dei batch e cache analytics. |
-| `worker` | Esegue `php artisan queue:work`; consuma da Redis i job del loader CSV e dei chunk. |
+| `worker` | Pool di quattro repliche per default; ogni replica esegue `queue:work` e compete per i job della queue Redis `trade-imports`. |
 | `mysql` | Conserva dati applicativi, stato degli import, errori e metadati dei batch. |
 | `redis` | Gestisce queue, cache, sessioni e persistenza AOF locale. |
 | `node` | Installa le dipendenze npm nel volume dedicato e avvia Vite con HMR. |
 
 I container condividono la rete Docker `laravel`. I nomi `mysql`, `redis`,
 `app` e `node` sono quindi hostname DNS interni; non devono essere sostituiti con
-`localhost` nelle variabili usate dai container.
+`localhost` nelle variabili usate dai container. Tutte le repliche worker
+condividono inoltre il bind mount del repository, necessario per leggere lo
+stesso CSV temporaneo.
 
 ## Comunicazione tra i componenti
 
@@ -119,21 +121,86 @@ Service e Query object.
 3. Il CSV viene salvato nel disco Laravel configurato e viene creato un
    `ImportProcess` con stato `pending`.
 4. Laravel crea un batch contenente `ImportCsvJob` e lo pubblica sulla queue
-   Redis.
+   Redis dedicata `trade-imports`.
 5. L'API restituisce immediatamente HTTP `202`.
-6. Il worker esegue `ImportCsvJob`, porta lo stato a `processing` e legge il CSV
-   come stream: il file completo non viene caricato in memoria.
-7. Ogni 1.000 righe il loader aggiunge allo stesso batch un
-   `ProcessCsvChunkJob`.
-8. Ogni chunk:
+6. Una replica worker esegue `ImportCsvJob`, porta lo stato a `processing` e
+   attraversa il CSV tramite una `LazyCollection`: il file completo non viene
+   mai caricato in memoria.
+7. La collection viene divisa in blocchi configurabili, da 1.000 righe per
+   default. Per ogni blocco il loader aggiunge allo stesso batch un
+   `ProcessCsvChunkJob` contenente soltanto gli offset iniziale e finale nel
+   file, non le righe CSV. I payload Redis restano quindi piccoli anche con file
+   molto grandi.
+8. Le repliche libere prelevano i chunk dalla stessa queue in parallelo. Ogni job
+   riapre il file condiviso, si posiziona con `fseek()` e legge esclusivamente il
+   proprio byte range.
+9. Ogni chunk:
    - normalizza e valida le righe;
    - verifica gli strumenti esistenti con una query per chunk;
+   - registra una ricevuta idempotente in `import_chunks`;
    - inserisce in blocco i trade validi;
+   - aggrega i trade per strumento e per risoluzione `hour`, `day` e `month`;
+   - aggiorna atomicamente `instrument_statistics` con un upsert incrementale;
    - salva le righe non valide in `import_errors`;
-   - incrementa atomicamente `processed_rows` e `failed_rows`.
-9. Al termine del batch lo stato diventa `completed`,
+   - incrementa atomicamente `processed_rows` e `failed_rows`;
+   - invalida la cache analytics degli strumenti coinvolti tramite versioning.
+10. Al termine del batch lo stato diventa `completed`,
    `completed_with_errors` oppure `failed`.
-10. La callback finale elimina il CSV dal disco.
+11. La callback finale elimina il CSV dal disco.
+
+`ImportCsvJob` e i job dei chunk appartengono allo stesso Laravel Batch e alla
+stessa queue. Il loader rimane un job pendente del batch mentre aggiunge i
+chunk: le callback finali non possono quindi partire prima che discovery e
+processing siano entrambi conclusi. Redis usa una pop bloccante, così i job
+appena pubblicati vengono assegnati ai worker già in attesa invece di essere
+monopolizzati dal loader.
+
+Esempio con un file da 2.500 righe, chunk da 1.000 e quattro worker:
+
+| Elemento | Molteplicità | Comportamento |
+| --- | ---: | --- |
+| Import/batch | 1 | Coordina stato, errori e cleanup del file. |
+| `ImportCsvJob` | 1 | Scansiona il file e produce tre intervalli. |
+| `ProcessCsvChunkJob` | 3 | Elaborano rispettivamente 1.000, 1.000 e 500 righe. |
+| Worker | 4 | Uno esegue inizialmente il loader; le repliche libere iniziano subito i chunk. |
+
+Il parallelismo è dinamico: Redis assegna il prossimo job alla prima replica
+libera. Non esiste una relazione fissa tra numero di chunk e numero di worker.
+Il disco Laravel usato per l'import deve essere condiviso tra le repliche e
+restituire stream seekable; il disco `local` incluso nello stack soddisfa
+entrambi i requisiti.
+
+### Idempotenza e retry dei chunk
+
+La queue Redis offre una consegna *at least once*: un worker può completare il
+commit MySQL e interrompersi prima di confermare il job. Per evitare che una
+successiva consegna inserisca nuovamente le stesse righe, ogni chunk è
+identificato univocamente da:
+
+```text
+import_process_id + start_offset + end_offset
+```
+
+La relativa riga in `import_chunks` viene creata nella stessa transazione di
+trade, errori, statistiche e contatori. Il vincolo univoco nel database
+garantisce che anche due esecuzioni concorrenti dello stesso job possano
+committare il byte range una sola volta. Se la ricevuta esiste già, il job non
+ha bisogno del CSV e salta tutte le scritture applicative.
+
+L'invalidazione Redis avviene necessariamente dopo il commit MySQL. La ricevuta
+conserva quindi gli strumenti coinvolti e `cache_invalidated_at`: se il worker
+si interrompe tra commit e invalidazione, il retry completa soltanto questo
+passaggio. Un eventuale doppio incremento della versione cache è innocuo,
+mentre trade e aggregati non vengono mai duplicati.
+
+`ProcessCsvChunkJob` consente tre tentativi complessivi, con attese di 5 e 30
+secondi dopo i primi due errori. Un errore di validazione della singola riga non
+attiva il retry: la riga viene salvata in `import_errors` e il chunk prosegue.
+`REDIS_QUEUE_RETRY_AFTER=900` riguarda invece un worker scomparso senza
+rilasciare il job e rimane maggiore del timeout worker di 600 secondi. Dopo il
+fallimento definitivo il batch viene cancellato: il loader smette di produrre
+nuovi chunk e i chunk non ancora iniziati terminano senza scritture. Un chunk
+già committato può invece completare l'eventuale invalidazione cache pendente.
 
 Gli stati possibili di un import sono quindi:
 
@@ -150,7 +217,7 @@ letture:
 
 1. il Form Request valida intervallo e risoluzione;
 2. `InstrumentsStatsAction` genera una chiave deterministica basata su
-   strumento, `from`, `to` e `group_by`;
+   strumento, versione della cache, `from`, `to` e `group_by`;
 3. Redis restituisce la risposta se presente;
 4. in caso di cache miss, `InstrumentsStatsService` interroga
    `instrument_statistics`, applicando i filtri direttamente in SQL;
@@ -248,6 +315,19 @@ Contiene, per ogni riga scartata:
 
 La cancellazione di un `ImportProcess` elimina a cascata i relativi errori.
 
+#### `import_chunks`
+
+Conserva le ricevute idempotenti dei byte range completati:
+
+- identità univoca composta da import, offset iniziale e offset finale;
+- prima riga e numero di righe comprese nel chunk;
+- quantità di righe valide e non valide;
+- strumenti per cui invalidare la cache;
+- timestamp di completamento MySQL e invalidazione Redis.
+
+La ricevuta viene committata atomicamente con i dati del chunk. La cancellazione
+di un `ImportProcess` elimina a cascata anche le relative ricevute.
+
 #### `instrument_statistics`
 
 Tabella di aggregazione letta dall'endpoint analytics.
@@ -268,7 +348,10 @@ salvati:
 - prezzo massimo.
 
 MySQL non offre materialized view native: nel progetto questa tabella svolge il
-ruolo di materializzazione applicativa.
+ruolo di materializzazione applicativa. `InstrumentStatisticsUpdater` la
+aggiorna all'interno della stessa transazione che inserisce i trade del chunk:
+gli incrementi, i valori minimi e massimi sono gestiti con un upsert atomico,
+quindi più worker possono aggiornare lo stesso bucket senza sovrascriversi.
 
 ### Tabelle infrastrutturali
 
@@ -372,7 +455,7 @@ La richiesta è `multipart/form-data` e deve contenere il campo `file`.
 Vincoli:
 
 - estensione/MIME CSV o TXT;
-- dimensione massima 50 MB;
+- dimensione massima predefinita 512 MB;
 - header esatto e nello stesso ordine:
 
 ```csv
@@ -408,6 +491,21 @@ Risposta iniziale:
   "message": "Trade import initiated successfully"
 }
 ```
+
+Dimensione massima, granularità dei job e parallelismo sono configurabili in
+`.env`:
+
+```dotenv
+TRADE_IMPORT_MAX_UPLOAD_SIZE_KB=524288
+TRADE_IMPORT_CHUNK_SIZE=1000
+TRADE_IMPORT_QUEUE=trade-imports
+TRADE_IMPORT_WORKERS=4
+REDIS_QUEUE_BLOCK_FOR=5
+```
+
+Nginx e PHP-FPM accettano fino a 512 MB nella configurazione Docker inclusa. Se
+si aumenta ulteriormente il limite Laravel, devono essere adeguati anche
+`client_max_body_size`, `upload_max_filesize` e `post_max_size`.
 
 Il completamento avviene in background. Lo stato è persistito in
 `import_processes`; non è ancora esposto un endpoint REST di polling.
@@ -453,8 +551,8 @@ Esempio di risposta:
 }
 ```
 
-Se `instrument_statistics` non è stata popolata, `statistics` è un array vuoto:
-è il comportamento previsto nello stato attuale del progetto.
+Prima del primo import di uno strumento, `statistics` è un array vuoto. Gli
+import successivi creano o aggiornano automaticamente i bucket interessati.
 
 ## Ambiente Docker
 
@@ -498,9 +596,18 @@ CACHE_STORE=redis
 QUEUE_CONNECTION=redis
 SESSION_DRIVER=redis
 REDIS_QUEUE_RETRY_AFTER=900
+REDIS_QUEUE_BLOCK_FOR=5
+
+TRADE_IMPORT_QUEUE=trade-imports
+TRADE_IMPORT_WORKERS=4
+TRADE_IMPORT_CHUNK_SIZE=1000
+TRADE_IMPORT_MAX_UPLOAD_SIZE_KB=524288
 ```
 
-Le credenziali incluse sono esclusivamente per lo sviluppo locale.
+`TRADE_IMPORT_WORKERS` determina il numero iniziale di repliche Compose.
+`REDIS_QUEUE_BLOCK_FOR` abilita una pop Redis bloccante e favorisce la
+distribuzione immediata dei chunk tra le repliche. Le credenziali incluse sono
+esclusivamente per lo sviluppo locale.
 
 ### Comandi operativi
 
@@ -513,6 +620,12 @@ docker compose logs -f
 
 # Log del worker CSV
 docker compose logs -f worker
+
+# Stato delle repliche worker
+docker compose ps worker
+
+# Scala temporaneamente il pool, per esempio a otto repliche
+docker compose up -d --scale worker=8
 
 # Riavvio dei worker dopo modifiche ai job
 docker compose exec app php artisan queue:restart
@@ -580,8 +693,8 @@ docker compose ps
 ```
 
 Il container `node` esegue automaticamente `npm install` nel volume dedicato e
-avvia Vite. Il container `worker` parte automaticamente e rimane in ascolto
-della queue Redis.
+avvia Vite. Compose avvia automaticamente quattro repliche del servizio
+`worker`, tutte in ascolto della queue Redis `trade-imports`.
 
 ### Controlli dopo l'avvio
 
@@ -595,7 +708,8 @@ curl "http://localhost:8080/api/instruments?per_page=10"
 # Stato migration
 docker compose exec app php artisan migrate:status
 
-# Il worker deve risultare in esecuzione
+# Le quattro repliche worker devono risultare in esecuzione
+docker compose ps worker
 docker compose logs --tail=20 worker
 ```
 
@@ -627,13 +741,15 @@ curl -X POST \
 
 La risposta deve essere `202` con un ID import.
 
-### 3. Osserva il worker
+### 3. Osserva il pool di worker
 
 ```bash
 docker compose logs --tail=50 worker
 ```
 
-Devono apparire `ImportCsvJob` e almeno un `ProcessCsvChunkJob` completati.
+Devono apparire `ImportCsvJob` e almeno un `ProcessCsvChunkJob` completati. Con
+un file più grande di un chunk, i job possono apparire nei log di repliche
+diverse.
 
 ### 4. Verifica il database
 
@@ -675,6 +791,14 @@ Copertura funzionale attuale:
 - analytics, filtri temporali e risoluzioni;
 - limite superiore date-only inclusivo;
 - import CSV con righe valide e non valide;
+- attraversamento lazy oltre il confine di un singolo chunk;
+- lettura dei chunk tramite byte range, mantenendo i numeri di riga anche in
+  presenza di righe vuote;
+- idempotenza di una riconsegna successiva al commit, anche quando il CSV è già
+  stato eliminato;
+- recupero della sola invalidazione cache dopo un'interruzione post-commit;
+- aggregazione incrementale `hour`, `day` e `month`;
+- invalidazione della cache analytics dopo ogni chunk;
 - persistenza degli errori;
 - completamento del batch e rimozione del file;
 - rifiuto di header CSV errati.
@@ -682,8 +806,8 @@ Copertura funzionale attuale:
 Stato verificato:
 
 ```text
-12 test passati
-40 assertion
+16 test passati
+111 asserzioni
 PHPStan livello 7: 0 errori
 Pint: pass
 ```
@@ -713,8 +837,10 @@ Sono stati verificati inoltre:
 - `docker compose config`;
 - migration completate su MySQL 8.4 reale;
 - health endpoint HTTP `200`;
-- import reale attraverso Nginx, Redis e worker, fino al bulk insert MySQL e
-  alla cancellazione del file temporaneo.
+- import reale di 10.000 trade attraverso Nginx, Redis e un pool di quattro
+  worker, con chunk distribuiti tra tutte le repliche, fino al bulk insert
+  MySQL, all'upsert incrementale degli aggregati, all'invalidazione della cache
+  e alla cancellazione del file temporaneo.
 
 ## Ruolo dell'intelligenza artificiale
 
@@ -738,8 +864,6 @@ responsabilità dello sviluppatore.
 
 ## Limiti attuali
 
-- L'import non aggiorna ancora `instrument_statistics`.
-- La cache analytics non viene quindi invalidata dopo l'import.
 - Non esiste ancora un endpoint REST per consultare lo stato di un import.
 - Le API non richiedono autenticazione.
 - Docker Compose è configurato per sviluppo/revisione, con credenziali locali e

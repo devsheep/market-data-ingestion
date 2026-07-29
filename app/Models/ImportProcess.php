@@ -35,6 +35,12 @@ class ImportProcess extends Model
         return $this->hasMany(ImportError::class);
     }
 
+    /** @return HasMany<ImportChunk, $this> */
+    public function chunks(): HasMany
+    {
+        return $this->hasMany(ImportChunk::class);
+    }
+
     protected function casts(): array
     {
         return [

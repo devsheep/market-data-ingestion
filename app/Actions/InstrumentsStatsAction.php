@@ -5,13 +5,15 @@ namespace App\Actions;
 use App\DTO\InstrumentsStatsFilter;
 use App\Models\Instrument;
 use App\Services\InstrumentsStatsService;
+use App\Services\InstrumentStatsCacheVersion;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
 class InstrumentsStatsAction
 {
     public function __construct(
-        private InstrumentsStatsService $statsService
+        private InstrumentsStatsService $statsService,
+        private InstrumentStatsCacheVersion $cacheVersion,
     ) {}
 
     /**
@@ -42,6 +44,7 @@ class InstrumentsStatsAction
         return implode(':', [
             'instrument_stats',
             (string) $instrument->getKey(),
+            (string) $this->cacheVersion->current((int) $instrument->getKey()),
             $filter->from?->toISOString() ?? 'none',
             $filter->to?->toISOString() ?? 'none',
             $filter->groupBy->value,

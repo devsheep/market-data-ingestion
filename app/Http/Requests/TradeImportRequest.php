@@ -27,7 +27,10 @@ class TradeImportRequest extends FormRequest
                 'required',
                 'file',
                 'mimes:csv,txt',
-                'max:51200', // 50 MB
+                'max:'.(int) config(
+                    'imports.trade_csv.max_upload_size_kb',
+                    524288,
+                ),
             ],
         ];
     }
@@ -42,7 +45,7 @@ class TradeImportRequest extends FormRequest
         return [
             'file.required' => 'CSV file is required',
             'file.mimes' => 'File must be a CSV',
-            'file.max' => 'CSV cannot exceed 50MB',
+            'file.max' => 'CSV exceeds the configured maximum size',
         ];
     }
 }
