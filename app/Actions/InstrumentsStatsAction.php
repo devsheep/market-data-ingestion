@@ -6,7 +6,6 @@ use App\DTO\InstrumentsStatsFilter;
 use App\Models\Instrument;
 use App\Services\InstrumentsStatsService;
 use App\Services\InstrumentStatsCacheVersion;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
 class InstrumentsStatsAction
@@ -18,7 +17,7 @@ class InstrumentsStatsAction
 
     /**
      * @return list<array{
-     *     period: Carbon,
+     *     period: string,
      *     trades: int,
      *     volume: int,
      *     min_price: int,

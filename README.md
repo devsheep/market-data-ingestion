@@ -1099,7 +1099,7 @@ Stato verificato:
 
 ```text
 20 test passati
-144 asserzioni
+145 asserzioni
 PHPStan livello 7: 0 errori
 Pint: pass
 ```
@@ -1171,6 +1171,7 @@ responsabilità dello sviluppatore.
 
 ## Limiti attuali
 
+- Osservabilità e metriche non gestite
 - Le API non richiedono autenticazione.
 - Docker Compose è configurato per sviluppo/revisione, con credenziali locali e
   debug abilitato; non rappresenta direttamente una configurazione production.

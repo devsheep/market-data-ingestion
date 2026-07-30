@@ -11,7 +11,7 @@ class InstrumentsStatsService
 {
     /**
      * @return list<array{
-     *     period: \Illuminate\Support\Carbon,
+     *     period: string,
      *     trades: int,
      *     volume: int,
      *     min_price: int,
@@ -37,10 +37,10 @@ class InstrumentsStatsService
             ->orderBy('period')
             ->get()
             ->map(
-                /** @return array{period: \Illuminate\Support\Carbon, trades: int, volume: int, min_price: int, max_price: int, vwap: float|null} */
+                /** @return array{period: string, trades: int, volume: int, min_price: int, max_price: int, vwap: float|null} */
                 function (InstrumentStatistics $row): array {
                     return [
-                        'period' => $row->period,
+                        'period' => $row->period->toIso8601String(),
                         'trades' => $row->trades,
                         'volume' => $row->total_volume,
                         'min_price' => $row->min_price,

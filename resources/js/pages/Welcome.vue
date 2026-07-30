@@ -308,11 +308,21 @@ function formatNumber(value: number | null): string {
 }
 
 function formatPeriod(value: string): string {
+    const normalizedValue = value.replace(
+        /(\.\d{3})\d+(?=Z$|[+-]\d{2}:\d{2}$)/,
+        '$1',
+    );
+    const period = new Date(normalizedValue);
+
+    if (Number.isNaN(period.getTime())) {
+        return value || '—';
+    }
+
     return new Intl.DateTimeFormat('it-IT', {
         dateStyle: 'medium',
         timeStyle: resolution.value === 'hour' ? 'short' : undefined,
         timeZone: 'UTC',
-    }).format(new Date(value));
+    }).format(period);
 }
 
 onMounted(async () => {

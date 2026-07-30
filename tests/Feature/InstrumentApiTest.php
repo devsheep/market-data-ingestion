@@ -64,6 +64,10 @@ it('returns cached pre-aggregated statistics with filters', function () {
     )
         ->assertOk()
         ->assertJsonPath('instrument', $instrument->symbol)
+        ->assertJsonPath(
+            'statistics.0.period',
+            '2026-07-29T10:00:00+00:00',
+        )
         ->assertJsonPath('statistics.0.trades', 2)
         ->assertJsonPath('statistics.0.vwap', 200);
 });
