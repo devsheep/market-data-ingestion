@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Actions\ImportTradesAction;
+use App\Actions\ListTradeImportErrorsAction;
 use App\Actions\ShowTradeImportStatusAction;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\TradeImportErrorsRequest;
 use App\Http\Requests\TradeImportRequest;
 use App\Models\ImportProcess;
 use App\Models\Instrument;
@@ -59,6 +61,18 @@ class TradeImportController extends Controller
         ShowTradeImportStatusAction $action
     ): JsonResponse {
         return response()->json($action->execute($importProcess));
+    }
+
+    public function errors(
+        TradeImportErrorsRequest $request,
+        ImportProcess $importProcess,
+        ListTradeImportErrorsAction $action
+    ): JsonResponse {
+        return response()->json($action->execute(
+            $importProcess,
+            $request->pageNumber(),
+            $request->perPage(),
+        ));
     }
 
     public function store(

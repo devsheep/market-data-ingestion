@@ -22,10 +22,15 @@ interface ImportStarted {
     message: string;
 }
 
-interface ImportErrorRow {
+interface ImportErrorPreview {
     row_number: number;
     errors: string[];
     raw_data: Array<string | null> | null;
+}
+
+interface ImportErrorRow extends ImportErrorPreview {
+    id: number;
+    created_at: string | null;
 }
 
 interface ImportStatus {
@@ -38,8 +43,22 @@ interface ImportStatus {
     progress: number | null;
     is_terminal: boolean;
     completed_chunks: number;
-    errors: ImportErrorRow[];
+    errors: ImportErrorPreview[];
     errors_truncated: boolean;
+}
+
+interface ImportErrorsMeta {
+    current_page: number;
+    last_page: number;
+    per_page: number;
+    total: number;
+    from: number | null;
+    to: number | null;
+}
+
+interface ImportErrorsResponse {
+    data: ImportErrorRow[];
+    meta: ImportErrorsMeta;
 }
 
 interface Statistic {
@@ -72,7 +91,12 @@ const uploadError = ref<string | null>(null);
 const pollingError = ref<string | null>(null);
 const importStatus = ref<ImportStatus | null>(null);
 const activeImportId = ref<number | null>(null);
+const importErrors = ref<ImportErrorRow[]>([]);
+const importErrorsMeta = ref<ImportErrorsMeta>(emptyImportErrorsMeta());
+const importErrorsLoading = ref(false);
+const importErrorsError = ref<string | null>(null);
 let pollingTimer: ReturnType<typeof setTimeout> | null = null;
+let importErrorsRequest = 0;
 
 const selectedInstrumentId = ref<number | null>(null);
 const from = ref('2026-07-01');
@@ -144,6 +168,7 @@ async function uploadTrades(): Promise<void> {
     uploadError.value = null;
     pollingError.value = null;
     importStatus.value = null;
+    resetImportErrors();
 
     const body = new FormData();
     body.append('file', selectedFile.value);
@@ -182,15 +207,23 @@ async function pollImport(importId: number): Promise<void> {
             throw new Error(await responseError(response));
         }
 
-        importStatus.value = (await response.json()) as ImportStatus;
+        const status = (await response.json()) as ImportStatus;
+        importStatus.value = status;
         pollingError.value = null;
 
-        if (importStatus.value.is_terminal) {
+        if (status.failed_rows !== importErrorsMeta.value.total) {
+            await loadImportErrors(
+                importId,
+                importErrorsMeta.value.current_page,
+            );
+        }
+
+        if (status.is_terminal) {
             activeImportId.value = null;
 
             if (
-                importStatus.value.status === 'completed' ||
-                importStatus.value.status === 'completed_with_errors'
+                status.status === 'completed' ||
+                status.status === 'completed_with_errors'
             ) {
                 await loadAnalytics();
             }
@@ -204,6 +237,77 @@ async function pollImport(importId: number): Promise<void> {
     pollingTimer = setTimeout(() => {
         void pollImport(importId);
     }, 1000);
+}
+
+async function loadImportErrors(importId: number, page: number): Promise<void> {
+    const request = ++importErrorsRequest;
+    importErrorsLoading.value = true;
+    importErrorsError.value = null;
+
+    const query = new URLSearchParams({
+        page: String(page),
+        per_page: String(importErrorsMeta.value.per_page),
+    });
+
+    try {
+        const response = await fetch(
+            `/api/trade-imports/${importId}/errors?${query.toString()}`,
+            { headers: { Accept: 'application/json' } },
+        );
+
+        if (!response.ok) {
+            throw new Error(await responseError(response));
+        }
+
+        const payload = (await response.json()) as ImportErrorsResponse;
+
+        if (request !== importErrorsRequest) {
+            return;
+        }
+
+        importErrors.value = payload.data;
+        importErrorsMeta.value = payload.meta;
+    } catch (reason: unknown) {
+        if (request === importErrorsRequest) {
+            importErrorsError.value = errorMessage(reason);
+        }
+    } finally {
+        if (request === importErrorsRequest) {
+            importErrorsLoading.value = false;
+        }
+    }
+}
+
+function changeImportErrorsPage(page: number): void {
+    if (
+        importStatus.value === null ||
+        importErrorsLoading.value ||
+        page < 1 ||
+        page > importErrorsMeta.value.last_page
+    ) {
+        return;
+    }
+
+    void loadImportErrors(importStatus.value.id, page);
+}
+
+function emptyImportErrorsMeta(): ImportErrorsMeta {
+    return {
+        current_page: 1,
+        last_page: 1,
+        per_page: 20,
+        total: 0,
+        from: null,
+        to: null,
+    };
+}
+
+function resetImportErrors(): void {
+    importErrorsRequest++;
+    importErrors.value = [];
+    importErrorsMeta.value = emptyImportErrorsMeta();
+    importErrorsLoading.value = false;
+    importErrorsError.value = null;
 }
 
 function clearPolling(): void {
@@ -474,17 +578,28 @@ onBeforeUnmount(clearPolling);
             </div>
 
             <div
-                v-if="importStatus?.errors.length"
+                v-if="importStatus && importStatus.failed_rows > 0"
                 class="error-preview"
                 aria-labelledby="errors-title"
             >
                 <div class="section-heading compact">
                     <h3 id="errors-title">Righe scartate</h3>
-                    <span v-if="importStatus.errors_truncated" class="muted">
-                        Prime {{ importStatus.errors.length }} righe
+                    <span v-if="importErrorsMeta.total > 0" class="muted">
+                        {{ importErrorsMeta.from }}–{{ importErrorsMeta.to }} di
+                        {{ importErrorsMeta.total }}
                     </span>
                 </div>
-                <div class="table-scroll">
+                <p v-if="importErrorsError" class="message error-message">
+                    Impossibile caricare gli scarti:
+                    {{ importErrorsError }}
+                </p>
+                <p
+                    v-if="importErrorsLoading && importErrors.length === 0"
+                    class="muted"
+                >
+                    Caricamento righe scartate…
+                </p>
+                <div v-if="importErrors.length > 0" class="table-scroll">
                     <table>
                         <thead>
                             <tr>
@@ -494,10 +609,7 @@ onBeforeUnmount(clearPolling);
                             </tr>
                         </thead>
                         <tbody>
-                            <tr
-                                v-for="row in importStatus.errors"
-                                :key="row.row_number"
-                            >
+                            <tr v-for="row in importErrors" :key="row.id">
                                 <td>#{{ row.row_number }}</td>
                                 <td>{{ row.errors.join(', ') }}</td>
                                 <td>
@@ -509,6 +621,47 @@ onBeforeUnmount(clearPolling);
                         </tbody>
                     </table>
                 </div>
+                <nav
+                    v-if="importErrorsMeta.last_page > 1"
+                    class="pagination"
+                    aria-label="Paginazione righe scartate"
+                >
+                    <button
+                        class="pagination-button"
+                        type="button"
+                        :disabled="
+                            importErrorsLoading ||
+                            importErrorsMeta.current_page === 1
+                        "
+                        @click="
+                            changeImportErrorsPage(
+                                importErrorsMeta.current_page - 1,
+                            )
+                        "
+                    >
+                        Precedente
+                    </button>
+                    <span>
+                        Pagina {{ importErrorsMeta.current_page }} di
+                        {{ importErrorsMeta.last_page }}
+                    </span>
+                    <button
+                        class="pagination-button"
+                        type="button"
+                        :disabled="
+                            importErrorsLoading ||
+                            importErrorsMeta.current_page ===
+                                importErrorsMeta.last_page
+                        "
+                        @click="
+                            changeImportErrorsPage(
+                                importErrorsMeta.current_page + 1,
+                            )
+                        "
+                    >
+                        Successiva
+                    </button>
+                </nav>
             </div>
         </section>
 
@@ -1007,6 +1160,25 @@ button:disabled {
     overflow-x: auto;
 }
 
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 16px;
+    color: #657087;
+    font-size: 0.8rem;
+}
+
+.pagination-button {
+    padding: 7px 11px;
+    border: 1px solid #cfd6e2;
+    border-radius: 7px;
+    color: #26334b;
+    background: #ffffff;
+    cursor: pointer;
+}
+
 table {
     width: 100%;
     border-collapse: collapse;
@@ -1065,6 +1237,10 @@ tbody tr:last-child td {
     .filters,
     .summary-grid {
         grid-template-columns: 1fr;
+    }
+
+    .pagination {
+        justify-content: space-between;
     }
 }
 </style>
