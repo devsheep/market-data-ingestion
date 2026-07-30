@@ -1248,7 +1248,7 @@ responsabilità dello sviluppatore.
 
 ## Limiti attuali
 
-- Osservabilità e metriche delle code non sono ancora centralizzate.
+- Osservabilità e metriche delle code non sono ancora implementate.
 - Le API non richiedono autenticazione.
 - Docker Compose è configurato per sviluppo/revisione, con credenziali locali e
   debug abilitato; non rappresenta direttamente una configurazione production.
