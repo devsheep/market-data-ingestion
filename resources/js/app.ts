@@ -1,5 +1,5 @@
 import '../css/app.css';
 import { createApp } from 'vue';
-import Welcome from './pages/Welcome.vue';
+import MarketDataDashboard from './pages/MarketDataDashboard.vue';
 
-createApp(Welcome).mount('#app');
+createApp(MarketDataDashboard).mount('#app');
