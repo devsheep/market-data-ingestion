@@ -506,7 +506,10 @@ price_volume_sum / total_volume
 | `database/seeders` | Dati iniziali idempotenti. |
 | `database/factories` | Generazione dati per test. |
 | `tests/Feature` | Test HTTP, CRUD, analytics e import. |
-| `resources/js` | Frontend Vue/TypeScript minimale. |
+| `resources/js/pages/MarketDataDashboard.vue` | Pagina Vue principale e coordinamento dei pannelli. |
+| `resources/js/components` | Pannelli separati per import CSV e analytics. |
+| `resources/js/types` | Contratti TypeScript delle risposte API e dello stato frontend. |
+| `resources/css/pages` | Stili condivisi dalla dashboard. |
 
 ## Database
 
@@ -878,7 +881,7 @@ volutamente semplice:
 3. avvia l'import asincrono;
 4. interroga ogni secondo `GET /api/trade-imports/{id}`;
 5. visualizza stato, percentuale, righe valide, scarti e chunk completati;
-6. mostra un'anteprima delle righe registrate in `import_errors`;
+6. mostra in modo paginato le righe registrate in `import_errors`;
 7. aggiorna la dashboard analytics al termine dell'import;
 8. consente di filtrare per strumento, `from`, `to` e raggruppamento
    `hour`, `day` o `month`.

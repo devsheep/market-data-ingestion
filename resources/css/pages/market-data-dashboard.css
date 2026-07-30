@@ -1,16 +1,16 @@
-:global(*) {
+* {
     box-sizing: border-box;
 }
 
-:global(body) {
+body {
     margin: 0;
     color: #172033;
     background: #f4f6f9;
 }
 
-:global(button),
-:global(input),
-:global(select) {
+button,
+input,
+select {
     font: inherit;
 }
 
