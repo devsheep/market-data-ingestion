@@ -33,8 +33,10 @@ seguirne l'avanzamento e consultare i risultati.
 - [Ambiente Docker](#ambiente-docker)
 - [Verifica manuale](#verifica-manuale)
 - [Testing e quality gate](#testing-e-quality-gate)
+- [Benchmark minimale](#benchmark-minimale)
 - [Ruolo dell'intelligenza artificiale](#ruolo-dellintelligenza-artificiale)
 - [Limiti attuali](#limiti-attuali)
+- [Miglioramenti futuri](#miglioramenti-futuri)
 
 ## Stack tecnologico
 
@@ -1142,6 +1144,58 @@ Sono stati verificati inoltre:
   `completed_with_errors`, anteprima dello scarto e query analytics con risultato
   verificato. I dati temporanei sono stati rimossi al termine.
 
+## Benchmark minimale
+
+È stata eseguita una prova locale indicativa per verificare l'effetto del
+parallelismo, mantenendo costanti CSV, chunk size e database. Il dataset
+contiene 100.000 righe, suddivise in 100 chunk da 1.000; ogni esecuzione parte da
+un database MySQL 8.4 pulito e da worker già avviati e in attesa sulla coda.
+Tutte le prove terminano con 99.834 trade validi, 166 scarti e nessun job
+fallito.
+
+| Worker concorrenti | Tempo end-to-end | Accelerazione rispetto a 1 worker |
+| ---: | ---: | ---: |
+| 1 | 9,365 s | 1,00× |
+| 2 | 10,394 s | 0,90× |
+| 4 | 10,279 s | 0,91× |
+| 8 | 12,360 s | 0,76× |
+
+Il numero dei job non cambia: sono sempre 100 chunk job più il loader. Varia
+soltanto il numero di worker che può elaborarli contemporaneamente. In questa
+esecuzione locale, aumentare il pool non produce benefici e con otto worker il
+tempo peggiora di circa il 32%. Più processi producono infatti più transazioni,
+connessioni e upsert concorrenti sulle stesse tabelle e, spesso, sugli stessi
+bucket analytics: MySQL può diventare il collo di bottiglia prima che la
+capacità dei worker possa crescere linearmente.
+
+È stato misurato anche il solo accesso SQL, escludendo HTTP e cache Redis. Dopo
+un'esecuzione di riscaldamento, la query giornaliera sulla tabella
+`instrument_statistics` ha richiesto una mediana di circa **1 ms**, contro
+circa **17 ms** per calcolare gli stessi aggregati direttamente da `trades`.
+Il piano della seconda query utilizza l'indice
+`(instrument_id, executed_at)`, ma richiede anche tabella temporanea e
+ordinamento per il `GROUP BY`; leggere bucket già calcolati evita questo lavoro.
+
+I valori derivano da una singola prova per configurazione sullo stesso ambiente
+Docker e non costituiscono un capacity test. Servono a evidenziare due criteri:
+il numero di worker deve essere determinato tramite misure e non aumentato
+indefinitamente; la tabella aggregata è utile per mantenere prevedibile la
+latenza delle letture analytics.
+
+Questo risultato non rende superflua l'architettura a code. Queue e chunk
+mantengono la richiesta HTTP asincrona, limitano l'uso di memoria, isolano retry
+ed errori e permettono di misurare l'avanzamento. Redis svolge inoltre una
+funzione di *backpressure*: può accumulare i chunk mentre un pool limitato di
+worker alimenta MySQL alla velocità che il database riesce a sostenere.
+
+La contesa osservata dipende anche dal dataset: più chunk aggiornano in
+parallelo gli stessi strumenti e bucket `hour`, `day` e `month`. Il parallelismo
+è quindi una capacità da dimensionare fino al punto di saturazione, non un
+obiettivo da aumentare senza limiti. Se servisse più throughput, una possibile
+evoluzione sarebbe lasciare ai chunk l'inserimento dei trade e dei delta
+analytics, consolidando questi ultimi con un job finale o in micro-batch per
+ridurre gli upsert concorrenti sugli stessi bucket.
+
 ## Ruolo dell'intelligenza artificiale
 
 L'intelligenza artificiale è stata utilizzata come strumento di supporto allo
@@ -1171,7 +1225,36 @@ responsabilità dello sviluppatore.
 
 ## Limiti attuali
 
-- Osservabilità e metriche non gestite
+- Osservabilità e metriche delle code non sono ancora centralizzate.
 - Le API non richiedono autenticazione.
 - Docker Compose è configurato per sviluppo/revisione, con credenziali locali e
   debug abilitato; non rappresenta direttamente una configurazione production.
+
+## Miglioramenti futuri
+
+### Supervisione delle code con Laravel Horizon
+
+L'evoluzione operativa principale sarebbe l'introduzione di
+[Laravel Horizon](https://laravel.com/docs/13.x/horizon), non inclusa nella
+consegna corrente. Redis, job, batch e garanzie applicative resterebbero
+invariati; Horizon sostituirebbe l'avvio diretto di `queue:work` con supervisor
+configurati in `config/horizon.php` e con il comando `php artisan horizon`.
+
+Per una commissione, il vantaggio rilevante non è soltanto la dashboard:
+Horizon rende osservabili throughput, runtime, tempi di attesa e fallimenti,
+mantiene attivi i processi e può distribuire un numero limitato di worker tra
+più code in base al carico. Separando in futuro la discovery del CSV dai chunk,
+si potrebbe assegnare un supervisor piccolo e stabile al loader e un pool
+bilanciato ai chunk.
+
+Horizon non risolverebbe però idempotenza, deadlock, contesa sui bucket o
+saturazione delle connessioni MySQL. Il benchmark precedente mostra perché
+`maxProcesses` dovrebbe avere un limite ricavato da misure reali: l'autoscaling
+dei worker non equivale all'autoscaling del database. Andrebbero inoltre
+mantenuti coerenti i timeout attuali, configurando il timeout Horizon sopra
+quello del job di 600 secondi ma sotto `REDIS_QUEUE_RETRY_AFTER=900`, per evitare
+riconsegne premature.
+
+Ulteriori passi naturali sarebbero un benchmark ripetuto su hardware stabile,
+metriche MySQL durante gli import, autenticazione delle API e una verifica
+dell'indice analytics nell'ordine `(instrument_id, resolution, period)`.
