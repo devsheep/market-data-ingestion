@@ -1,22 +1,29 @@
 # Market Data Ingestion
 
-Applicazione Laravel per importare file CSV di trade in modo asincrono e
-consultare analytics pre-aggregate per strumento.
+Market Data Ingestion è un'applicazione Laravel progettata per acquisire grandi
+file CSV contenenti operazioni di mercato e rendere rapidamente consultabili le
+statistiche aggregate per strumento. Il caso d'uso di riferimento comprende
+file da centinaia di migliaia, o potenzialmente milioni, di righe: per questo
+l'import non viene eseguito durante la richiesta HTTP e il file non viene
+caricato interamente in memoria.
 
-Il progetto è pensato come esercizio backend/data-intensive: separa il percorso
-di scrittura massiva dei trade dal percorso di lettura delle statistiche,
-utilizzando batch, code Redis, inserimenti SQL per chunk, una tabella di
-aggregazione e cache applicativa.
+La pipeline salva il CSV su storage, lo attraversa in streaming e suddivide il
+lavoro in chunk elaborati in parallelo da worker Laravel attraverso una coda
+Redis. Le righe valide vengono inserite in MySQL, mentre gli scarti vengono
+conservati con il relativo dettaglio per poter verificare la qualità dei dati
+senza interrompere l'intero import.
 
-> **Consistenza degli analytics**
->
-> Ogni chunk importato aggiorna `trades` e `instrument_statistics` nella stessa
-> transazione. Dopo il commit viene incrementata la versione della cache per
-> ciascuno strumento coinvolto, rendendo subito visibili i nuovi analytics.
+Il progetto separa inoltre il percorso di scrittura massiva da quello di
+lettura degli analytics. Le statistiche vengono aggiornate incrementalmente in
+una tabella di aggregazione e servite tramite API REST con cache applicativa,
+così le interrogazioni non devono analizzare ogni volta l'intera tabella dei
+trade. Una semplice interfaccia Vue permette infine di provare l'import,
+seguirne l'avanzamento e consultare i risultati.
 
 ## Indice
 
 - [Stack tecnologico](#stack-tecnologico)
+- [Istruzioni d'installazione](#istruzioni-dinstallazione)
 - [Architettura generale](#architettura-generale)
 - [Comunicazione tra i componenti](#comunicazione-tra-i-componenti)
 - [Organizzazione del codice](#organizzazione-del-codice)
@@ -24,7 +31,6 @@ aggregazione e cache applicativa.
 - [API REST](#api-rest)
 - [Interfaccia web di test](#interfaccia-web-di-test)
 - [Ambiente Docker](#ambiente-docker)
-- [Avvio da zero](#avvio-da-zero)
 - [Verifica manuale](#verifica-manuale)
 - [Testing e quality gate](#testing-e-quality-gate)
 - [Ruolo dell'intelligenza artificiale](#ruolo-dellintelligenza-artificiale)
@@ -45,6 +51,215 @@ aggregazione e cache applicativa.
 | Analisi backend | Larastan/PHPStan livello 7, Laravel Pint |
 | Analisi frontend | ESLint, Prettier, `vue-tsc` |
 | Runtime locale | Docker Compose |
+
+## Istruzioni d'installazione
+
+Questa è la sequenza raccomandata per avviare e verificare il progetto partendo
+da un clone pulito. Tutti i comandi devono essere eseguiti dalla root del
+repository.
+
+### 1. Prerequisiti
+
+Il percorso ufficialmente verificato usa Docker e richiede sull'host:
+
+- Git;
+- Docker Engine oppure Docker Desktop;
+- Docker Compose v2, incluso nelle versioni recenti di Docker Desktop;
+- porte `8080` e `5173` libere.
+
+PHP, Composer, Node/NPM, MySQL e Redis sono comunque prerequisiti applicativi,
+ma nel percorso raccomandato vengono forniti dai container:
+
+| Componente | Versione del progetto | Installazione sull'host |
+| --- | --- | --- |
+| PHP | 8.4; le dipendenze bloccate richiedono almeno `8.4.1` | Non necessaria con Docker |
+| Composer | 2 | Non necessaria con Docker |
+| Node.js | 22 | Non necessaria con Docker |
+| NPM | incluso nell'immagine Node 22 | Non necessaria con Docker |
+| MySQL | 8.4 | Non necessaria con Docker |
+| Redis | 8 | Non necessaria con Docker |
+
+Per un'esecuzione completamente nativa, non usata nei quality gate del
+progetto, occorre installare localmente gli stessi runtime, le estensioni PHP
+richieste da `composer.json`, MySQL e Redis, adattando inoltre `DB_HOST` e
+`REDIS_HOST` in `.env`.
+
+Verifica dei prerequisiti Docker:
+
+```bash
+git --version
+docker --version
+docker compose version
+```
+
+### 2. Clone e configurazione
+
+```bash
+git clone <repository-url>
+cd market-data-ingestion
+cp .env.example .env
+```
+
+Il file `.env.example` è già predisposto per i nomi DNS della rete Compose:
+`mysql` per il database e `redis` per queue, cache e sessioni. Le credenziali
+incluse sono esclusivamente per l'ambiente locale.
+
+Configurazione database attesa nel percorso Docker:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_HOST=mysql
+DB_PORT=3306
+DB_DATABASE=laravel
+DB_USERNAME=laravel
+DB_PASSWORD=secret
+
+REDIS_HOST=redis
+QUEUE_CONNECTION=redis
+```
+
+### 3. Installazione delle dipendenze e avvio dei server
+
+Costruisci e avvia database, Redis, PHP-FPM e Nginx:
+
+```bash
+docker compose up -d --build mysql redis app nginx
+```
+
+Installa esplicitamente le dipendenze backend e frontend:
+
+```bash
+docker compose exec app composer install
+docker compose run --rm node npm install --no-audit --no-fund
+```
+
+Avvia quindi il server di sviluppo Vite:
+
+```bash
+docker compose up -d node
+```
+
+Il servizio `node` esegue già `npm install` e `npm run dev -- --host 0.0.0.0`
+all'avvio; il comando precedente rende comunque esplicito e ripetibile il
+passaggio di installazione prima di avviarlo. Nginx espone Laravel su
+<http://localhost:8080>, mentre Vite espone il server frontend su
+<http://localhost:5173>. Con Docker non serve eseguire `php artisan serve`.
+
+Le versioni effettive possono essere controllate così:
+
+```bash
+docker compose exec app php --version
+docker compose exec app composer --version
+docker compose exec node node --version
+docker compose exec node npm --version
+```
+
+### 4. Chiave applicativa e database
+
+```bash
+docker compose exec app php artisan key:generate
+docker compose exec app php artisan migrate --seed
+docker compose exec app php artisan migrate:status
+```
+
+`migrate --seed` crea lo schema e inserisce i dieci strumenti dimostrativi.
+Per ricreare completamente il database di sviluppo si può usare:
+
+```bash
+docker compose exec app php artisan migrate:fresh --seed
+```
+
+> `migrate:fresh` elimina tutte le tabelle e i dati del database configurato.
+
+### 5. Avvio dei worker Redis
+
+Avvia il pool predefinito di quattro worker sulla queue `trade-imports`:
+
+```bash
+docker compose up -d --build --scale worker=4 worker
+```
+
+Il comando effettivamente eseguito da ogni replica, dichiarato in
+`docker-compose.yml`, è:
+
+```bash
+php artisan queue:work --queue=trade-imports --tries=3 --timeout=600
+```
+
+Per avviare manualmente un singolo worker in foreground, utile per osservarne
+l'output durante una revisione:
+
+```bash
+docker compose exec app php artisan queue:work \
+  --queue=trade-imports --tries=3 --timeout=600
+```
+
+Controlli:
+
+```bash
+docker compose ps worker
+docker compose logs --tail=50 worker
+```
+
+In alternativa, `docker compose up -d --build` avvia in un solo comando tutti i
+servizi e le quattro repliche configurate.
+
+### 6. Verifica del server e richieste API
+
+Health check e strumenti creati dal seeder:
+
+```bash
+curl -i http://localhost:8080/up
+curl "http://localhost:8080/api/instruments?per_page=10"
+```
+
+Scarica un CSV da 100.000 righe costruito con gli instrument ID realmente
+presenti nel database:
+
+```bash
+curl -o trades-demo.csv http://localhost:8080/api/trades/demo-csv
+```
+
+Avvia l'import:
+
+```bash
+curl -X POST \
+  -H "Accept: application/json" \
+  -F "file=@trades-demo.csv;type=text/csv" \
+  http://localhost:8080/api/trades/import
+```
+
+La risposta HTTP `202` contiene l'ID dell'import. Nell'esempio seguente `1` va
+sostituito con l'ID ricevuto:
+
+```bash
+curl http://localhost:8080/api/trade-imports/1
+```
+
+Recupera infine gli analytics sostituendo `1` con uno degli instrument ID
+restituiti dalla lista strumenti:
+
+```bash
+curl "http://localhost:8080/api/instruments/1/stats?from=2026-07-01&to=2026-09-30&group_by=day"
+```
+
+Questi esempi `curl` coprono il percorso end-to-end; non è necessaria una
+collection Postman. La sezione [API REST](#api-rest) documenta endpoint,
+parametri, payload e risposte, mentre [Verifica manuale](#verifica-manuale)
+mostra anche il controllo tramite interfaccia Vue e database.
+
+### 7. Test automatici
+
+```bash
+docker compose exec app composer test
+docker compose exec node npm run lint:check
+docker compose exec node npm run format:check
+docker compose exec node npm run types:check
+docker compose exec node npm run build
+```
+
+I risultati verificati e la copertura sono descritti in
+[Testing e quality gate](#testing-e-quality-gate).
 
 ## Architettura generale
 
@@ -768,77 +983,6 @@ docker compose down -v
 ```
 
 > Questo comando elimina definitivamente i dati locali persistenti.
-
-## Avvio da zero
-
-### Prerequisiti
-
-- Git;
-- Docker Engine/Desktop;
-- Docker Compose v2;
-- porte `8080` e `5173` libere.
-
-Non è necessario installare PHP, Composer, MySQL, Redis o Node sull'host.
-
-Verifica iniziale:
-
-```bash
-docker --version
-docker compose version
-```
-
-### Procedura completa
-
-```bash
-# 1. Clona ed entra nel repository
-git clone <repository-url>
-cd market-data-ingestion
-
-# 2. Crea la configurazione locale
-cp .env.example .env
-
-# 3. Costruisci e avvia tutti i servizi
-docker compose up -d --build
-
-# 4. Installa anche le dipendenze PHP di sviluppo
-docker compose exec app composer install
-
-# 5. Genera APP_KEY
-docker compose exec app php artisan key:generate
-
-# 6. Crea lo schema e i dati iniziali
-docker compose exec app php artisan migrate --seed
-
-# 7. Controlla lo stato
-docker compose ps
-```
-
-Il container `node` esegue automaticamente `npm install` nel volume dedicato e
-avvia Vite. Compose avvia automaticamente quattro repliche del servizio
-`worker`, tutte in ascolto della queue Redis `trade-imports`.
-
-### Controlli dopo l'avvio
-
-```bash
-# Health check Laravel: deve rispondere HTTP 200
-curl -i http://localhost:8080/up
-
-# Dieci strumenti creati dal seeder
-curl "http://localhost:8080/api/instruments?per_page=10"
-
-# Stato migration
-docker compose exec app php artisan migrate:status
-
-# Le quattro repliche worker devono risultare in esecuzione
-docker compose ps worker
-docker compose logs --tail=20 worker
-```
-
-Interfacce:
-
-- applicazione: <http://localhost:8080>
-- API: <http://localhost:8080/api>
-- Vite: <http://localhost:5173>
 
 ## Verifica manuale
 
