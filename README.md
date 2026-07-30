@@ -795,7 +795,19 @@ Durante la discovery iniziale `total_rows` non è ancora definitivo e
 `progress` può essere `null`; il frontend mostra in quel caso una barra
 indeterminata. L'endpoint restituisce al massimo i primi 25 `ImportError` per
 non trasferire un volume crescente di dati a ogni polling. `errors_truncated`
-segnala la presenza di ulteriori scarti.
+segnala la presenza di ulteriori scarti. La tabella della UI non è limitata a
+questa anteprima: recupera gli errori, 20 alla volta, tramite l'endpoint
+paginato dedicato:
+
+```bash
+curl "http://localhost:8080/api/trade-imports/1/errors?page=1&per_page=20"
+```
+
+`page` deve essere almeno `1`; `per_page` può variare da `1` a `100`. La
+risposta contiene le righe in `data` e i metadati `current_page`,
+`last_page`, `per_page`, `total`, `from` e `to` in `meta`. Un indice su
+`(import_process_id, row_number, id)` supporta filtro e ordinamento senza
+scansionare gli errori appartenenti agli altri import.
 
 I valori live non vengono letti dai contatori consolidati di
 `import_processes`: una query aggrega `processed_rows`, `failed_rows` e il

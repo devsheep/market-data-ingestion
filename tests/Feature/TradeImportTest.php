@@ -3,6 +3,7 @@
 use App\Enums\Resolution;
 use App\Jobs\ProcessCsvChunkJob;
 use App\Models\ImportChunk;
+use App\Models\ImportError;
 use App\Models\ImportProcess;
 use App\Models\Instrument;
 use App\Models\InstrumentStatistics;
@@ -109,6 +110,52 @@ it('reports indeterminate and partial progress while an import is processing', f
             'errors' => [],
             'errors_truncated' => true,
         ]);
+});
+
+it('paginates the rejected rows of an import', function () {
+    $process = ImportProcess::query()->create([
+        'disk' => 'test-imports',
+        'file_path' => 'imports/with-many-errors.csv',
+        'status' => 'completed_with_errors',
+        'total_rows' => 45,
+        'failed_rows' => 45,
+    ]);
+
+    foreach (range(2, 46) as $rowNumber) {
+        ImportError::query()->create([
+            'import_process_id' => $process->id,
+            'row_number' => $rowNumber,
+            'errors' => ["Invalid row {$rowNumber}"],
+            'raw_data' => [(string) $rowNumber],
+        ]);
+    }
+
+    $this->getJson("/api/trade-imports/{$process->id}/errors?page=2&per_page=10")
+        ->assertOk()
+        ->assertJsonCount(10, 'data')
+        ->assertJsonPath('data.0.row_number', 12)
+        ->assertJsonPath('data.9.row_number', 21)
+        ->assertJson([
+            'meta' => [
+                'current_page' => 2,
+                'last_page' => 5,
+                'per_page' => 10,
+                'total' => 45,
+                'from' => 11,
+                'to' => 20,
+            ],
+        ]);
+});
+
+it('validates rejected-row pagination parameters', function () {
+    $process = ImportProcess::query()->create([
+        'disk' => 'test-imports',
+        'file_path' => 'imports/errors.csv',
+    ]);
+
+    $this->getJson("/api/trade-imports/{$process->id}/errors?page=0&per_page=101")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['page', 'per_page']);
 });
 
 it('consolidates committed chunk totals when an import fails technically', function () {
