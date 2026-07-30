@@ -6,6 +6,7 @@ use App\Http\Requests\TradeImportRequest;
 use App\Jobs\ImportCsvJob;
 use App\Models\ImportProcess;
 use App\Services\Csv\TradeCsvImportValidator;
+use App\Services\TradeImportProgress;
 use Illuminate\Bus\Batch;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
@@ -118,14 +119,14 @@ class ImportTradesAction
                     return;
                 }
 
-                $process->update([
-                    'status' => $process->failed_rows > 0
-                        ? 'completed_with_errors'
-                        : 'completed',
-                ]);
+                app(TradeImportProgress::class)->complete($process);
             })
             ->catch(function (Batch $batch, Throwable $exception) use ($importProcessId): void {
-                ImportProcess::whereKey($importProcessId)->update(['status' => 'failed']);
+                $process = ImportProcess::find($importProcessId);
+
+                if ($process !== null) {
+                    app(TradeImportProgress::class)->fail($process);
+                }
             })
             ->finally(function (Batch $batch) use ($importProcessId): void {
                 $process = ImportProcess::find($importProcessId);

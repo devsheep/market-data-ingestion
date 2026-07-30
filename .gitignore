@@ -34,3 +34,6 @@ docker-commands.md
 
 # Personal study material: intentionally kept outside version control.
 /.private/
+
+# Generated from the instrument IDs in the current database.
+/public/samples/trades-demo.csv

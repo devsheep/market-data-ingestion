@@ -158,13 +158,8 @@ class ProcessCsvChunkJob implements ShouldQueue
                 ImportError::insert($errors);
             }
 
-            ImportProcess::whereKey($this->importProcessId)
-                ->increment('processed_rows', count($trades));
-            ImportProcess::whereKey($this->importProcessId)
-                ->increment('failed_rows', count($errors));
-
             return $chunk;
-        });
+        }, 5);
 
         $this->completeCacheInvalidation($chunk, $statsCacheVersion);
     }

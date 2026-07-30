@@ -9,6 +9,7 @@ use App\Models\InstrumentStatistics;
 use App\Services\Csv\TradeCsvImportValidator;
 use App\Services\InstrumentStatisticsUpdater;
 use App\Services\InstrumentStatsCacheVersion;
+use App\Services\TradeImportProgress;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 
@@ -47,8 +48,116 @@ it('imports valid rows and records invalid rows asynchronously', function () {
         ->and($process->failed_rows)->toBe(2)
         ->and($process->errors)->toHaveCount(2);
 
+    $this->getJson("/api/trade-imports/{$process->id}")
+        ->assertOk()
+        ->assertJson([
+            'id' => $process->id,
+            'status' => 'completed_with_errors',
+            'total_rows' => 3,
+            'processed_rows' => 1,
+            'failed_rows' => 2,
+            'handled_rows' => 3,
+            'progress' => 100,
+            'is_terminal' => true,
+            'completed_chunks' => 1,
+            'errors_truncated' => false,
+        ])
+        ->assertJsonPath('errors.0.row_number', 3)
+        ->assertJsonPath('errors.1.row_number', 4);
+
     $this->assertDatabaseCount('trades', 1);
     Storage::disk('test-imports')->assertMissing($process->file_path);
+});
+
+it('reports indeterminate and partial progress while an import is processing', function () {
+    $process = ImportProcess::query()->create([
+        'disk' => 'test-imports',
+        'file_path' => 'imports/in-progress.csv',
+        'status' => 'processing',
+    ]);
+
+    $this->getJson("/api/trade-imports/{$process->id}")
+        ->assertOk()
+        ->assertJsonPath('progress', null)
+        ->assertJsonPath('is_terminal', false);
+
+    $process->update(['total_rows' => 100]);
+    ImportChunk::query()->create([
+        'import_process_id' => $process->id,
+        'start_offset' => 50,
+        'end_offset' => 500,
+        'start_line' => 2,
+        'total_rows' => 35,
+        'processed_rows' => 30,
+        'failed_rows' => 5,
+        'instrument_ids' => [],
+        'completed_at' => now(),
+    ]);
+
+    $this->getJson("/api/trade-imports/{$process->id}")
+        ->assertOk()
+        ->assertJson([
+            'id' => $process->id,
+            'status' => 'processing',
+            'total_rows' => 100,
+            'processed_rows' => 30,
+            'failed_rows' => 5,
+            'handled_rows' => 35,
+            'progress' => 35,
+            'is_terminal' => false,
+            'completed_chunks' => 1,
+            'errors' => [],
+            'errors_truncated' => true,
+        ]);
+});
+
+it('consolidates committed chunk totals when an import fails technically', function () {
+    $process = ImportProcess::query()->create([
+        'disk' => 'test-imports',
+        'file_path' => 'imports/failed.csv',
+        'status' => 'processing',
+        'total_rows' => 100,
+    ]);
+    ImportChunk::query()->create([
+        'import_process_id' => $process->id,
+        'start_offset' => 50,
+        'end_offset' => 500,
+        'start_line' => 2,
+        'total_rows' => 35,
+        'processed_rows' => 30,
+        'failed_rows' => 5,
+        'instrument_ids' => [],
+        'completed_at' => now(),
+    ]);
+
+    app(TradeImportProgress::class)->fail($process);
+
+    expect($process->refresh()->status)->toBe('failed')
+        ->and($process->processed_rows)->toBe(30)
+        ->and($process->failed_rows)->toBe(5);
+});
+
+it('generates the demo CSV from the instrument IDs currently stored in the database', function () {
+    $firstInstrument = Instrument::factory()->create();
+    $secondInstrument = Instrument::factory()->create();
+
+    $response = $this->get('/api/trades/demo-csv?rows=4');
+
+    $response
+        ->assertOk()
+        ->assertHeader('content-disposition', 'attachment; filename=trades-demo.csv');
+
+    $lines = array_values(array_filter(explode("\n", trim($response->streamedContent()))));
+
+    expect($lines)->toHaveCount(5)
+        ->and($lines[0])->toBe('instrument_id,price,quantity,executed_at')
+        ->and(array_column(array_map('str_getcsv', array_slice($lines, 1)), 0))
+        ->toBe([
+            (string) $firstInstrument->id,
+            (string) $secondInstrument->id,
+            (string) $firstInstrument->id,
+            (string) $secondInstrument->id,
+        ]);
 });
 
 it('rejects a CSV with invalid headers before creating an import', function () {
@@ -246,8 +355,17 @@ it('rolls back the chunk receipt and data before retrying a failed transaction',
         app(InstrumentStatsCacheVersion::class),
     );
 
-    expect($process->refresh()->processed_rows)->toBe(1)
+    expect($process->refresh()->processed_rows)->toBe(0)
         ->and($process->failed_rows)->toBe(0);
+
+    $this->getJson("/api/trade-imports/{$process->id}")
+        ->assertOk()
+        ->assertJson([
+            'processed_rows' => 1,
+            'failed_rows' => 0,
+            'handled_rows' => 1,
+            'completed_chunks' => 1,
+        ]);
 
     $this->assertDatabaseCount('import_chunks', 1);
     $this->assertDatabaseCount('trades', 1);

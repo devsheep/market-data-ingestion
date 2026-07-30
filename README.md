@@ -22,6 +22,7 @@ aggregazione e cache applicativa.
 - [Organizzazione del codice](#organizzazione-del-codice)
 - [Database](#database)
 - [API REST](#api-rest)
+- [Interfaccia web di test](#interfaccia-web-di-test)
 - [Ambiente Docker](#ambiente-docker)
 - [Avvio da zero](#avvio-da-zero)
 - [Verifica manuale](#verifica-manuale)
@@ -142,11 +143,14 @@ Service e Query object.
    - aggrega i trade per strumento e per risoluzione `hour`, `day` e `month`;
    - aggiorna atomicamente `instrument_statistics` con un upsert incrementale;
    - salva le righe non valide in `import_errors`;
-   - incrementa atomicamente `processed_rows` e `failed_rows`;
    - invalida la cache analytics degli strumenti coinvolti tramite versioning.
-10. Al termine del batch lo stato diventa `completed`,
-   `completed_with_errors` oppure `failed`.
-11. La callback finale elimina il CSV dal disco.
+10. Durante il polling, righe processate, scarti e chunk completati vengono
+    aggregati direttamente dalle ricevute `import_chunks`. I worker non
+    aggiornano la stessa riga `import_processes`, evitando un hot spot di lock.
+11. Al termine del batch una sola callback consolida i contatori in
+    `import_processes` e imposta lo stato `completed`,
+    `completed_with_errors` oppure `failed`.
+12. La callback finale elimina il CSV dal disco.
 
 `ImportCsvJob` e i job dei chunk appartengono allo stesso Laravel Batch e alla
 stessa queue. Il loader rimane un job pendente del batch mentre aggiunge i
@@ -202,10 +206,20 @@ import_process_id + start_offset + end_offset
 ```
 
 La relativa riga in `import_chunks` viene creata nella stessa transazione di
-trade, errori, statistiche e contatori. Il vincolo univoco nel database
+trade, errori e statistiche. Il vincolo univoco nel database
 garantisce che anche due esecuzioni concorrenti dello stesso job possano
 committare il byte range una sola volta. Se la ricevuta esiste già, il job non
 ha bisogno del CSV e salta tutte le scritture applicative.
+
+`import_chunks` contiene già `processed_rows` e `failed_rows` per ogni
+intervallo. È quindi anche la sorgente del progresso live. Questa scelta evita
+che tutti i worker, dopo aver inserito una ricevuta figlia, tentino di
+convertire contemporaneamente il lock condiviso sulla stessa riga padre
+`import_processes` in un lock esclusivo: era un punto di contesa capace di
+produrre deadlock con molti chunk paralleli. La transazione del chunk prevede
+inoltre fino a cinque retry immediati per i deadlock transitori ancora possibili
+sugli aggregati analytics. I tre tentativi del job con backoff restano il
+livello di recupero esterno.
 
 L'invalidazione Redis avviene necessariamente dopo il commit MySQL. La ricevuta
 conserva quindi gli strumenti coinvolti e `cache_invalidated_at`: se il worker
@@ -430,6 +444,8 @@ sviluppo/revisione, non a un'esposizione pubblica senza ulteriori controlli.
 | `PUT/PATCH` | `/instruments/{instrument}` | Aggiorna uno strumento. | `200` |
 | `DELETE` | `/instruments/{instrument}` | Elimina strumento e dati correlati. | `204` |
 | `POST` | `/trades/import` | Avvia un import CSV asincrono. | `202` |
+| `GET` | `/trades/demo-csv` | Genera un CSV demo con gli instrument ID correnti. | `200` |
+| `GET` | `/trade-imports/{importProcess}` | Stato, progresso ed errori di un import. | `200` |
 | `GET` | `/instruments/{instrument}/stats` | Legge gli analytics pre-aggregati. | `200` |
 
 Gli errori di validazione restituiscono `422`; una risorsa non trovata
@@ -486,13 +502,15 @@ Esempio valido:
 
 ```csv
 instrument_id,price,quantity,executed_at
-1,18950,25,2026-07-29 10:30:00
-1,18975,10,2026-07-29 10:31:00
+43,18950,25,2026-07-29 10:30:00
+43,18975,10,2026-07-29 10:31:00
 ```
 
 `instrument_id`, `price` e `quantity` devono essere interi positivi e lo
 strumento deve esistere. Una riga invalida non blocca le altre righe dello
-stesso file: viene salvata in `import_errors`.
+stesso file: viene salvata in `import_errors`. L'ID `43` qui è soltanto un
+esempio: usare sempre uno degli ID restituiti da `GET /api/instruments`, perché
+un ID auto-incrementale non è un identificatore stabile tra database diversi.
 
 Esempio di richiesta:
 
@@ -528,10 +546,49 @@ si aumenta ulteriormente il limite Laravel, devono essere adeguati anche
 `client_max_body_size`, `upload_max_filesize` e `post_max_size`.
 
 Il completamento avviene in background. Lo stato è persistito in
-`import_processes`; non è ancora esposto un endpoint REST di polling.
+`import_processes` ed è consultabile tramite:
 
-La route è protetta da rate limit: massimo cinque richieste al minuto per
-client.
+```bash
+curl http://localhost:8080/api/trade-imports/1
+```
+
+Esempio durante l'elaborazione:
+
+```json
+{
+  "id": 1,
+  "status": "processing",
+  "total_rows": 10000,
+  "processed_rows": 4200,
+  "failed_rows": 3,
+  "handled_rows": 4203,
+  "progress": 42.03,
+  "is_terminal": false,
+  "completed_chunks": 4,
+  "errors": [
+    {
+      "row_number": 120,
+      "errors": ["Instrument 999999 does not exist"],
+      "raw_data": ["999999", "15000", "4", "2026-07-29 12:00:00"]
+    }
+  ],
+  "errors_truncated": false
+}
+```
+
+Durante la discovery iniziale `total_rows` non è ancora definitivo e
+`progress` può essere `null`; il frontend mostra in quel caso una barra
+indeterminata. L'endpoint restituisce al massimo i primi 25 `ImportError` per
+non trasferire un volume crescente di dati a ogni polling. `errors_truncated`
+segnala la presenza di ulteriori scarti.
+
+I valori live non vengono letti dai contatori consolidati di
+`import_processes`: una query aggrega `processed_rows`, `failed_rows` e il
+numero di ricevute in `import_chunks`. La riga del processo viene aggiornata una
+sola volta nella callback terminale del batch.
+
+`POST /trades/import` è protetta da rate limit: massimo cinque richieste al
+minuto per client.
 
 ### Analytics
 
@@ -573,6 +630,50 @@ Esempio di risposta:
 
 Prima del primo import di uno strumento, `statistics` è un array vuoto. Gli
 import successivi creano o aggiornano automaticamente i bucket interessati.
+
+## Interfaccia web di test
+
+La home page Vue su <http://localhost:8080> offre un percorso manuale completo,
+volutamente semplice:
+
+1. mostra gli ID e i simboli degli strumenti presenti nel database;
+2. accetta un CSV tramite upload multipart;
+3. avvia l'import asincrono;
+4. interroga ogni secondo `GET /api/trade-imports/{id}`;
+5. visualizza stato, percentuale, righe valide, scarti e chunk completati;
+6. mostra un'anteprima delle righe registrate in `import_errors`;
+7. aggiorna la dashboard analytics al termine dell'import;
+8. consente di filtrare per strumento, `from`, `to` e raggruppamento
+   `hour`, `day` o `month`.
+
+Il link **Scarica CSV demo** chiama:
+
+```text
+GET /api/trades/demo-csv
+```
+
+Il file viene generato al momento usando gli instrument ID effettivamente
+presenti nel database. Non assume quindi che gli ID del seeder siano `1–10`:
+continua a funzionare anche dopo precedenti inserimenti, cancellazioni o
+reseeding. Il dataset contiene 100.000 trade e produce 100 chunk con la
+configurazione predefinita. Include intenzionalmente:
+
+- 100 occorrenze di un ID immediatamente successivo al massimo ID esistente;
+- 66 quantità negative.
+
+L'import deve quindi terminare come `completed_with_errors`, conservando i trade
+validi e mostrando 166 scarti nella UI. Con un chunk size di 1.000 il risultato
+atteso è 99.834 trade validi in 100 ricevute `import_chunks`.
+
+Per produrre una copia locale con gli stessi criteri:
+
+```bash
+docker compose exec app php scripts/generate-trades-demo.php \
+  public/samples/trades-demo.csv 100000
+```
+
+Anche lo script interroga il database corrente. Il file generato è escluso da
+Git perché è riproducibile e pesa diversi megabyte.
 
 ## Ambiente Docker
 
@@ -741,17 +842,36 @@ Interfacce:
 
 ## Verifica manuale
 
-### 1. Crea un CSV
+### Tramite interfaccia
+
+1. apri <http://localhost:8080>;
+2. controlla gli instrument ID mostrati;
+3. scarica il CSV demo oppure selezionane uno proprio;
+4. premi **Avvia import**;
+5. osserva polling, barra di avanzamento, contatori ed eventuali scarti;
+6. seleziona uno strumento e applica i filtri della sezione Analytics.
+
+### Tramite CLI
+
+#### 1. Crea un CSV
+
+Prima recupera un ID realmente esistente:
+
+```bash
+curl 'http://localhost:8080/api/instruments?per_page=1'
+```
 
 ```bash
 cat > trades.csv <<'CSV'
 instrument_id,price,quantity,executed_at
-1,18950,25,2026-07-29 10:30:00
-1,18975,10,2026-07-29 10:31:00
+43,18950,25,2026-07-29 10:30:00
+43,18975,10,2026-07-29 10:31:00
 CSV
 ```
 
-### 2. Avvia l'import
+Sostituisci `43` con l'ID ottenuto dalla prima chiamata.
+
+#### 2. Avvia l'import
 
 ```bash
 curl -X POST \
@@ -761,7 +881,11 @@ curl -X POST \
 
 La risposta deve essere `202` con un ID import.
 
-### 3. Osserva il pool di worker
+#### 3. Interroga lo stato e osserva il pool di worker
+
+```bash
+curl http://localhost:8080/api/trade-imports/1
+```
 
 ```bash
 docker compose logs --tail=50 worker
@@ -771,7 +895,7 @@ Devono apparire `ImportCsvJob` e almeno un `ProcessCsvChunkJob` completati. Con
 un file più grande di un chunk, i job possono apparire nei log di repliche
 diverse.
 
-### 4. Verifica il database
+#### 4. Verifica il database
 
 ```bash
 docker compose exec mysql \
@@ -811,6 +935,10 @@ Copertura funzionale attuale:
 - analytics, filtri temporali e risoluzioni;
 - limite superiore date-only inclusivo;
 - import CSV con righe valide e non valide;
+- endpoint di polling con progresso parziale, contatori e anteprima errori;
+- aggregazione live del progresso dalle ricevute, senza aggiornamenti
+  concorrenti della riga padre `import_processes`;
+- generazione del CSV demo dagli instrument ID realmente presenti;
 - attraversamento lazy oltre il confine di un singolo chunk;
 - lettura dei chunk tramite byte range, mantenendo i numeri di riga anche in
   presenza di righe vuote;
@@ -826,8 +954,8 @@ Copertura funzionale attuale:
 Stato verificato:
 
 ```text
-17 test passati
-124 asserzioni
+20 test passati
+144 asserzioni
 PHPStan livello 7: 0 errori
 Pint: pass
 ```
@@ -861,8 +989,14 @@ Sono stati verificati inoltre:
   worker, con chunk distribuiti tra tutte le repliche, fino al bulk insert
   MySQL, all'upsert incrementale degli aggregati, all'invalidazione della cache
   e alla cancellazione del file temporaneo;
+- import concorrente di 100.000 righe in 100 chunk con quattro worker:
+  `99.834` trade, `166` scarti, contatori consolidati e nessun nuovo deadlock o
+  `failed_job`;
 - riconsegna manuale dello stesso chunk su MySQL reale dopo il cleanup del CSV:
-  ricevuta, trade, errori, contatori e aggregati sono rimasti invariati.
+  ricevuta, trade, errori, contatori e aggregati sono rimasti invariati;
+- smoke test della UI attraverso Nginx: upload multipart, polling fino a
+  `completed_with_errors`, anteprima dello scarto e query analytics con risultato
+  verificato. I dati temporanei sono stati rimossi al termine.
 
 ## Ruolo dell'intelligenza artificiale
 
@@ -878,6 +1012,13 @@ sviluppo e alla revisione del progetto, in particolare per:
 - verificare il flusso end-to-end dell'import CSV attraverso Nginx, Laravel,
   Redis, worker e MySQL.
 
+Per l'interfaccia Vue, il perimetro dichiarato come realizzato con
+l'intelligenza artificiale comprende markup HTML e styling CSS. Resta esclusa
+da tale attribuzione la logica applicativa contenuta nel blocco
+`<script setup>`—upload, chiamate REST, polling, gestione dello stato e filtri
+analytics—che costituisce codice applicativo da comprendere, verificare e
+mantenere direttamente.
+
 Il contributo dell'AI non è stato considerato una validazione sufficiente di per
 sé: le modifiche suggerite sono state controllate tramite test ripetibili,
 analisi statica, linting, build frontend e verifiche reali sull'ambiente Docker.
@@ -886,7 +1027,6 @@ responsabilità dello sviluppatore.
 
 ## Limiti attuali
 
-- Non esiste ancora un endpoint REST per consultare lo stato di un import.
 - Le API non richiedono autenticazione.
 - Docker Compose è configurato per sviluppo/revisione, con credenziali locali e
   debug abilitato; non rappresenta direttamente una configurazione production.
