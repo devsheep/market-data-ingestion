@@ -60,6 +60,14 @@ Questa è la sequenza raccomandata per avviare e verificare il progetto partendo
 da un clone pulito. Tutti i comandi devono essere eseguiti dalla root del
 repository.
 
+> **Test tramite interfaccia grafica:** dopo aver avviato l'ambiente, il
+> progetto può essere provato direttamente dalla dashboard Vue disponibile su
+> <http://localhost:8080>. L'interfaccia permette di scaricare un CSV
+> dimostrativo, avviarne l'import, seguirne l'avanzamento, consultare le righe
+> scartate in modo paginato e interrogare gli analytics tramite filtri
+> temporali e raggruppamenti. Le richieste REST descritte più avanti rimangono
+> disponibili come modalità alternativa di verifica.
+
 ### 1. Prerequisiti
 
 Il percorso ufficialmente verificato usa Docker e richiede sull'host:
