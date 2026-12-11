@@ -1,100 +1,96 @@
 # Market Data Ingestion
 
-Market Data Ingestion è un'applicazione Laravel progettata per acquisire grandi
-file CSV contenenti operazioni di mercato e rendere rapidamente consultabili le
-statistiche aggregate per strumento. Il caso d'uso di riferimento comprende
-file da centinaia di migliaia, o potenzialmente milioni, di righe: per questo
-l'import non viene eseguito durante la richiesta HTTP e il file non viene
-caricato interamente in memoria.
+Market Data Ingestion is a Laravel application designed to ingest large CSV files
+containing market trades and provide quick access to aggregated statistics for
+each instrument. The intended use case involves files containing hundreds of
+thousands, or potentially millions, of rows. For this reason, imports are not
+processed during the HTTP request, and the entire file is never loaded into
+memory.
 
-La pipeline salva il CSV su storage, lo attraversa in streaming e suddivide il
-lavoro in chunk elaborati in parallelo da worker Laravel attraverso una coda
-Redis. Le righe valide vengono inserite in MySQL, mentre gli scarti vengono
-conservati con il relativo dettaglio per poter verificare la qualità dei dati
-senza interrompere l'intero import.
+The pipeline saves the CSV to storage, streams its contents, and divides the
+work into chunks processed concurrently by Laravel workers through a Redis
+queue. Valid rows are inserted into MySQL, while rejected rows are retained
+along with their error details so that data quality can be assessed without
+interrupting the entire import.
 
-Il progetto separa inoltre il percorso di scrittura massiva da quello di
-lettura degli analytics. Le statistiche vengono aggiornate incrementalmente in
-una tabella di aggregazione e servite tramite API REST con cache applicativa,
-così le interrogazioni non devono analizzare ogni volta l'intera tabella dei
-trade. Una semplice interfaccia Vue permette infine di provare l'import,
-seguirne l'avanzamento e consultare i risultati.
+The project also separates the bulk write path from the analytics read path.
+Statistics are updated incrementally in an aggregation table and served through
+a REST API with application-level caching, so queries do not need to scan the
+entire trades table each time. A simple Vue interface allows users to test the
+import process, track its progress, and view the results.
 
-## Indice
+## Table of contents
 
-- [Stack tecnologico](#stack-tecnologico)
-- [Istruzioni d'installazione](#istruzioni-dinstallazione)
-- [Architettura generale](#architettura-generale)
-- [Comunicazione tra i componenti](#comunicazione-tra-i-componenti)
-- [Organizzazione del codice](#organizzazione-del-codice)
+- [Technology stack](#technology-stack)
+- [Installation instructions](#installation-instructions)
+- [System architecture](#system-architecture)
+- [Communication between components](#communication-between-components)
+- [Code organization](#code-organization)
 - [Database](#database)
-- [API REST](#api-rest)
-- [Interfaccia web di test](#interfaccia-web-di-test)
-- [Ambiente Docker](#ambiente-docker)
-- [Verifica manuale](#verifica-manuale)
-- [Testing e quality gate](#testing-e-quality-gate)
-- [Benchmark minimale](#benchmark-minimale)
-- [Ruolo dell'intelligenza artificiale](#ruolo-dellintelligenza-artificiale)
-- [Limiti attuali](#limiti-attuali)
-- [Miglioramenti futuri](#miglioramenti-futuri)
+- [REST API](#rest-api)
+- [Web interface for testing](#web-interface-for-testing)
+- [Docker environment](#docker-environment)
+- [Manual verification](#manual-verification)
+- [Testing and quality gates](#testing-and-quality-gates)
+- [Minimal benchmark](#minimal-benchmark)
+- [Role of artificial intelligence](#role-of-artificial-intelligence)
+- [Current limitations](#current-limitations)
+- [Future improvements](#future-improvements)
 
-## Stack tecnologico
+## Technology stack
 
-| Area | Tecnologia |
+| Area | Technology |
 | --- | --- |
 | Backend | PHP 8.4, Laravel 13, PHP-FPM |
-| API | REST JSON, Form Request, route model binding |
-| Import | Laravel Jobs e Bus Batch, lettura CSV streaming |
+| API | JSON REST API, Form Requests, route model binding |
+| Import | Laravel Jobs and Bus Batch, streaming CSV reading |
 | Database | MySQL 8.4 |
-| Queue, cache e sessioni | Redis 8 |
+| Queue, cache, and sessions | Redis 8 |
 | Web server | Nginx 1.28 |
 | Frontend | Vue 3, TypeScript, Vite 8, Tailwind CSS 4 |
-| Test backend | Pest 4, PHPUnit, SQLite in memoria |
-| Analisi backend | Larastan/PHPStan livello 7, Laravel Pint |
-| Analisi frontend | ESLint, Prettier, `vue-tsc` |
-| Runtime locale | Docker Compose |
+| Backend testing | Pest 4, PHPUnit, in-memory SQLite |
+| Backend analysis | Larastan/PHPStan level 7, Laravel Pint |
+| Frontend analysis | ESLint, Prettier, `vue-tsc` |
+| Local runtime | Docker Compose |
 
-## Istruzioni d'installazione
+## Installation instructions
 
-Questa è la sequenza raccomandata per avviare e verificare il progetto partendo
-da un clone pulito. Tutti i comandi devono essere eseguiti dalla root del
-repository.
+The following is the recommended sequence for starting and verifying the project
+from a clean clone. All commands must be run from the repository root.
 
-> **Test tramite interfaccia grafica:** dopo aver avviato l'ambiente, il
-> progetto può essere provato direttamente dalla dashboard Vue disponibile su
-> <http://localhost:8080>. L'interfaccia permette di scaricare un CSV
-> dimostrativo, avviarne l'import, seguirne l'avanzamento, consultare le righe
-> scartate in modo paginato e interrogare gli analytics tramite filtri
-> temporali e raggruppamenti. Le richieste REST descritte più avanti rimangono
-> disponibili come modalità alternativa di verifica.
+> **Testing through the graphical interface:** once the environment is running,
+> the project can be tested directly from the Vue dashboard available at
+> <http://localhost:8080>. The interface allows users to download a sample CSV,
+> start its import, track progress, browse rejected rows with pagination, and
+> query analytics using time filters and grouping options. The REST requests
+> documented below remain available as an alternative verification method.
 
-### 1. Prerequisiti
+### 1. Prerequisites
 
-Il percorso ufficialmente verificato usa Docker e richiede sull'host:
+The officially verified setup uses Docker and requires the following on the host:
 
 - Git;
-- Docker Engine oppure Docker Desktop;
-- Docker Compose v2, incluso nelle versioni recenti di Docker Desktop;
-- porte `8080` e `5173` libere.
+- Docker Engine or Docker Desktop;
+- Docker Compose v2, included in recent versions of Docker Desktop;
+- ports `8080` and `5173` available.
 
-PHP, Composer, Node/NPM, MySQL e Redis sono comunque prerequisiti applicativi,
-ma nel percorso raccomandato vengono forniti dai container:
+PHP, Composer, Node/NPM, MySQL, and Redis are still application prerequisites,
+but in the recommended setup they are provided by the containers:
 
-| Componente | Versione del progetto | Installazione sull'host |
+| Component | Project version | Host installation |
 | --- | --- | --- |
-| PHP | 8.4; le dipendenze bloccate richiedono almeno `8.4.1` | Non necessaria con Docker |
-| Composer | 2 | Non necessaria con Docker |
-| Node.js | 22 | Non necessaria con Docker |
-| NPM | incluso nell'immagine Node 22 | Non necessaria con Docker |
-| MySQL | 8.4 | Non necessaria con Docker |
-| Redis | 8 | Non necessaria con Docker |
+| PHP | 8.4; locked dependencies require at least `8.4.1` | Not required with Docker |
+| Composer | 2 | Not required with Docker |
+| Node.js | 22 | Not required with Docker |
+| NPM | included in the Node 22 image | Not required with Docker |
+| MySQL | 8.4 | Not required with Docker |
+| Redis | 8 | Not required with Docker |
 
-Per un'esecuzione completamente nativa, non usata nei quality gate del
-progetto, occorre installare localmente gli stessi runtime, le estensioni PHP
-richieste da `composer.json`, MySQL e Redis, adattando inoltre `DB_HOST` e
-`REDIS_HOST` in `.env`.
+For a fully native setup, which is not used in the project's quality gates,
+install the same runtimes locally, along with the PHP extensions required by
+`composer.json`, MySQL, and Redis, and adjust `DB_HOST` and `REDIS_HOST` in `.env`.
 
-Verifica dei prerequisiti Docker:
+Verify the Docker prerequisites:
 
 ```bash
 git --version
@@ -102,7 +98,7 @@ docker --version
 docker compose version
 ```
 
-### 2. Clone e configurazione
+### 2. Cloning and configuration
 
 ```bash
 git clone <repository-url>
@@ -110,11 +106,11 @@ cd market-data-ingestion
 cp .env.example .env
 ```
 
-Il file `.env.example` è già predisposto per i nomi DNS della rete Compose:
-`mysql` per il database e `redis` per queue, cache e sessioni. Le credenziali
-incluse sono esclusivamente per l'ambiente locale.
+The `.env.example` file is already configured for the Compose network's DNS
+names: `mysql` for the database and `redis` for queues, cache, and sessions.
+The included credentials are intended exclusively for the local environment.
 
-Configurazione database attesa nel percorso Docker:
+Expected database configuration for the Docker setup:
 
 ```dotenv
 DB_CONNECTION=mysql
@@ -128,34 +124,35 @@ REDIS_HOST=redis
 QUEUE_CONNECTION=redis
 ```
 
-### 3. Installazione delle dipendenze e avvio dei server
+### 3. Installing dependencies and starting the servers
 
-Costruisci e avvia database, Redis, PHP-FPM e Nginx:
+Build and start the database, Redis, PHP-FPM, and Nginx:
 
 ```bash
 docker compose up -d --build mysql redis app nginx
 ```
 
-Installa esplicitamente le dipendenze backend e frontend:
+Explicitly install the backend and frontend dependencies:
 
 ```bash
 docker compose exec app composer install
 docker compose run --rm node npm install --no-audit --no-fund
 ```
 
-Avvia quindi il server di sviluppo Vite:
+Then start the Vite development server:
 
 ```bash
 docker compose up -d node
 ```
 
-Il servizio `node` esegue già `npm install` e `npm run dev -- --host 0.0.0.0`
-all'avvio; il comando precedente rende comunque esplicito e ripetibile il
-passaggio di installazione prima di avviarlo. Nginx espone Laravel su
-<http://localhost:8080>, mentre Vite espone il server frontend su
-<http://localhost:5173>. Con Docker non serve eseguire `php artisan serve`.
+The `node` service already runs `npm install` and `npm run dev -- --host 0.0.0.0`
+on startup; the preceding installation command nevertheless makes the
+installation step explicit and repeatable before starting the service. Nginx
+exposes Laravel at <http://localhost:8080>, while Vite exposes the frontend
+server at <http://localhost:5173>. With Docker, there is no need to run
+`php artisan serve`.
 
-Le versioni effettive possono essere controllate così:
+The actual versions can be checked as follows:
 
 ```bash
 docker compose exec app php --version
@@ -164,7 +161,7 @@ docker compose exec node node --version
 docker compose exec node npm --version
 ```
 
-### 4. Chiave applicativa e database
+### 4. Application key and database
 
 ```bash
 docker compose exec app php artisan key:generate
@@ -172,65 +169,65 @@ docker compose exec app php artisan migrate --seed
 docker compose exec app php artisan migrate:status
 ```
 
-`migrate --seed` crea lo schema e inserisce i dieci strumenti dimostrativi.
-Per ricreare completamente il database di sviluppo si può usare:
+`migrate --seed` creates the schema and inserts the ten sample instruments.
+To completely recreate the development database, use:
 
 ```bash
 docker compose exec app php artisan migrate:fresh --seed
 ```
 
-> `migrate:fresh` elimina tutte le tabelle e i dati del database configurato.
+> `migrate:fresh` deletes all tables and data in the configured database.
 
-### 5. Avvio dei worker Redis
+### 5. Starting the Redis workers
 
-Avvia il pool predefinito di quattro worker sulla queue `trade-imports`:
+Start the default pool of four workers on the `trade-imports` queue:
 
 ```bash
 docker compose up -d --build --scale worker=4 worker
 ```
 
-Il comando effettivamente eseguito da ogni replica, dichiarato in
-`docker-compose.yml`, è:
+The command actually executed by each replica, as declared in
+`docker-compose.yml`, is:
 
 ```bash
 php artisan queue:work --queue=trade-imports --tries=3 --timeout=600
 ```
 
-Per avviare manualmente un singolo worker in foreground, utile per osservarne
-l'output durante una revisione:
+To manually start a single worker in the foreground, which is useful for
+observing its output during a review:
 
 ```bash
 docker compose exec app php artisan queue:work \
   --queue=trade-imports --tries=3 --timeout=600
 ```
 
-Controlli:
+Verification commands:
 
 ```bash
 docker compose ps worker
 docker compose logs --tail=50 worker
 ```
 
-In alternativa, `docker compose up -d --build` avvia in un solo comando tutti i
-servizi e le quattro repliche configurate.
+Alternatively, `docker compose up -d --build` starts all services and the four
+configured replicas with a single command.
 
-### 6. Verifica del server e richieste API
+### 6. Server verification and API requests
 
-Health check e strumenti creati dal seeder:
+Health check and instruments created by the seeder:
 
 ```bash
 curl -i http://localhost:8080/up
 curl "http://localhost:8080/api/instruments?per_page=10"
 ```
 
-Scarica un CSV da 100.000 righe costruito con gli instrument ID realmente
-presenti nel database:
+Download a 100,000-row CSV generated using the instrument IDs actually present
+in the database:
 
 ```bash
 curl -o trades-demo.csv http://localhost:8080/api/trades/demo-csv
 ```
 
-Avvia l'import:
+Start the import:
 
 ```bash
 curl -X POST \
@@ -239,26 +236,26 @@ curl -X POST \
   http://localhost:8080/api/trades/import
 ```
 
-La risposta HTTP `202` contiene l'ID dell'import. Nell'esempio seguente `1` va
-sostituito con l'ID ricevuto:
+The HTTP `202` response contains the import ID. In the following example,
+replace `1` with the ID returned by the API:
 
 ```bash
 curl http://localhost:8080/api/trade-imports/1
 ```
 
-Recupera infine gli analytics sostituendo `1` con uno degli instrument ID
-restituiti dalla lista strumenti:
+Finally, retrieve the analytics, replacing `1` with one of the instrument IDs
+returned by the instrument list:
 
 ```bash
 curl "http://localhost:8080/api/instruments/1/stats?from=2026-07-01&to=2026-09-30&group_by=day"
 ```
 
-Questi esempi `curl` coprono il percorso end-to-end; non è necessaria una
-collection Postman. La sezione [API REST](#api-rest) documenta endpoint,
-parametri, payload e risposte, mentre [Verifica manuale](#verifica-manuale)
-mostra anche il controllo tramite interfaccia Vue e database.
+These `curl` examples cover the end-to-end workflow; no Postman collection is
+required. The [REST API](#rest-api) section documents endpoints, parameters,
+payloads, and responses, while [Manual verification](#manual-verification)
+also demonstrates verification through the Vue interface and the database.
 
-### 7. Test automatici
+### 7. Automated tests
 
 ```bash
 docker compose exec app composer test
@@ -268,15 +265,15 @@ docker compose exec node npm run types:check
 docker compose exec node npm run build
 ```
 
-I risultati verificati e la copertura sono descritti in
-[Testing e quality gate](#testing-e-quality-gate).
+The verified results and test coverage are described in
+[Testing and quality gates](#testing-and-quality-gates).
 
-## Architettura generale
+## System architecture
 
-L'ambiente locale contiene sei definizioni di servizio Docker. Il servizio
-`worker` viene avviato per default con quattro repliche, quindi lo stack completo
-occupa nove container. Il client comunica soltanto con Nginx e, durante lo
-sviluppo frontend, con Vite. MySQL e Redis non espongono porte verso l'host.
+The local environment contains six Docker service definitions. The `worker`
+service starts with four replicas by default, so the complete stack consists
+of nine containers. The client communicates only with Nginx and, during
+frontend development, with Vite. MySQL and Redis do not expose ports to the host.
 
 ```mermaid
 flowchart LR
@@ -291,37 +288,37 @@ flowchart LR
 
     Client -->|HTTP| Nginx
     Nginx -->|FastCGI| App
-    Client -.->|HMR e asset dev| Node
+    Client -.->|HMR and dev assets| Node
     App -->|Eloquent / Query Builder| MySQL
-    App -->|queue, cache, sessioni| Redis
+    App -->|queue, cache, sessions| Redis
     Redis -->|queue trade-imports| Workers
-    Workers -->|bulk insert, aggregati e stato import| MySQL
-    App -->|salva CSV| Storage
-    Workers -->|lettura concorrente per byte range| Storage
+    Workers -->|bulk inserts, aggregates, and import status| MySQL
+    App -->|save CSV| Storage
+    Workers -->|concurrent byte-range reads| Storage
 ```
 
-### Responsabilità dei servizi
+### Service responsibilities
 
-| Servizio | Responsabilità |
+| Service | Responsibility |
 | --- | --- |
-| `nginx` | Espone `localhost:8080`, serve i file pubblici e inoltra PHP a `app:9000`. |
-| `app` | Esegue PHP-FPM e l'applicazione Laravel; gestisce richieste REST, validazione, dispatch dei batch e cache analytics. |
-| `worker` | Pool di quattro repliche per default; ogni replica esegue `queue:work` e compete per i job della queue Redis `trade-imports`. |
-| `mysql` | Conserva dati applicativi, stato degli import, errori e metadati dei batch. |
-| `redis` | Gestisce queue, cache, sessioni e persistenza AOF locale. |
-| `node` | Installa le dipendenze npm nel volume dedicato e avvia Vite con HMR. |
+| `nginx` | Exposes `localhost:8080`, serves public files, and forwards PHP requests to `app:9000`. |
+| `app` | Runs PHP-FPM and the Laravel application; handles REST requests, validation, batch dispatching, and analytics caching. |
+| `worker` | Pool of four replicas by default; each replica runs `queue:work` and competes for jobs on the Redis `trade-imports` queue. |
+| `mysql` | Stores application data, import status, errors, and batch metadata. |
+| `redis` | Manages queues, cache, sessions, and local AOF persistence. |
+| `node` | Installs npm dependencies in a dedicated volume and starts Vite with HMR. |
 
-I container condividono la rete Docker `laravel`. I nomi `mysql`, `redis`,
-`app` e `node` sono quindi hostname DNS interni; non devono essere sostituiti con
-`localhost` nelle variabili usate dai container. Tutte le repliche worker
-condividono inoltre il bind mount del repository, necessario per leggere lo
-stesso CSV temporaneo.
+The containers share the `laravel` Docker network. The names `mysql`, `redis`,
+`app`, and `node` are therefore internal DNS hostnames and must not be replaced
+with `localhost` in the variables used by the containers. All worker replicas
+also share the repository bind mount, which is necessary to read the same
+temporary CSV file.
 
-## Comunicazione tra i componenti
+## Communication between components
 
-### Richiesta REST sincrona
+### Synchronous REST request
 
-Una richiesta standard segue questo percorso:
+A standard request follows this path:
 
 ```text
 Client
@@ -330,138 +327,138 @@ Client
   -> Form Request
   -> Controller
   -> Action / Service / Query
-  -> Eloquent / MySQL oppure Redis Cache
+  -> Eloquent / MySQL or Redis Cache
   -> JSON Response
 ```
 
-I controller restano sottili. La validazione e la conversione dei parametri in
-DTO avvengono nei Form Request; la logica applicativa è distribuita tra Action,
-Service e Query object.
+Controllers remain thin. Validation and conversion of parameters into DTOs
+are handled by Form Requests; application logic is distributed across Action,
+Service, and Query objects.
 
-### Import CSV asincrono
+### Asynchronous CSV import
 
-`POST /api/trades/import` non attende l'elaborazione dell'intero file:
+`POST /api/trades/import` does not wait for the entire file to be processed:
 
-1. `TradeImportRequest` valida tipo e dimensione massima del file.
-2. `ImportTradesAction` valida l'header prima di creare dati persistenti.
-3. Il CSV viene salvato nel disco Laravel configurato e viene creato un
-   `ImportProcess` con stato `pending`.
-4. Laravel crea un batch contenente `ImportCsvJob` e lo pubblica sulla queue
-   Redis dedicata `trade-imports`.
-5. L'API restituisce immediatamente HTTP `202`.
-6. Una replica worker esegue `ImportCsvJob`, porta lo stato a `processing` e
-   attraversa il CSV tramite una `LazyCollection`: il file completo non viene
-   mai caricato in memoria.
-7. La collection viene divisa in blocchi configurabili, da 1.000 righe per
-   default. Per ogni blocco il loader aggiunge allo stesso batch un
-   `ProcessCsvChunkJob` contenente soltanto gli offset iniziale e finale nel
-   file, non le righe CSV. I payload Redis restano quindi piccoli anche con file
-   molto grandi.
-8. Le repliche libere prelevano i chunk dalla stessa queue in parallelo. Ogni job
-   riapre il file condiviso, si posiziona con `fseek()` e legge esclusivamente il
-   proprio byte range.
-9. Ogni chunk:
-   - normalizza e valida le righe;
-   - verifica gli strumenti esistenti con una query per chunk;
-   - registra una ricevuta idempotente in `import_chunks`;
-   - inserisce in blocco i trade validi;
-   - aggrega i trade per strumento e per risoluzione `hour`, `day` e `month`;
-   - aggiorna atomicamente `instrument_statistics` con un upsert incrementale;
-   - salva le righe non valide in `import_errors`;
-   - invalida la cache analytics degli strumenti coinvolti tramite versioning.
-10. Durante il polling, righe processate, scarti e chunk completati vengono
-    aggregati direttamente dalle ricevute `import_chunks`. I worker non
-    aggiornano la stessa riga `import_processes`, evitando un hot spot di lock.
-11. Al termine del batch una sola callback consolida i contatori in
-    `import_processes` e imposta lo stato `completed`,
-    `completed_with_errors` oppure `failed`.
-12. La callback finale elimina il CSV dal disco.
+1. `TradeImportRequest` validates the file type and maximum size.
+2. `ImportTradesAction` validates the header before creating persistent data.
+3. The CSV is saved to the configured Laravel disk, and an `ImportProcess`
+   with status `pending` is created.
+4. Laravel creates a batch containing `ImportCsvJob` and dispatches it to the
+   dedicated Redis `trade-imports` queue.
+5. The API immediately returns HTTP `202`.
+6. A worker replica executes `ImportCsvJob`, changes the status to `processing`,
+   and streams the CSV through a `LazyCollection`: the complete file is never
+   loaded into memory.
+7. The collection is divided into configurable chunks of 1,000 rows by default.
+   For each chunk, the loader adds a `ProcessCsvChunkJob` to the same batch,
+   containing only the start and end offsets within the file, not the CSV rows.
+   Redis payloads therefore remain small even with very large files.
+8. Available replicas consume chunks concurrently from the same queue. Each job
+   reopens the shared file, seeks to its offset using `fseek()`, and reads only
+   its assigned byte range.
+9. Each chunk:
+   - normalizes and validates the rows;
+   - checks for existing instruments with one query per chunk;
+   - records an idempotency receipt in `import_chunks`;
+   - bulk inserts valid trades;
+   - aggregates trades by instrument and by `hour`, `day`, and `month` resolution;
+   - atomically updates `instrument_statistics` with an incremental upsert;
+   - stores invalid rows in `import_errors`;
+   - invalidates the analytics cache for affected instruments through versioning.
+10. During polling, processed rows, rejected rows, and completed chunks are
+    aggregated directly from `import_chunks` receipts. Workers do not update
+    the same `import_processes` row, avoiding a lock contention hotspot.
+11. Once the batch finishes, a single callback consolidates the counters in
+    `import_processes` and sets the status to `completed`,
+    `completed_with_errors`, or `failed`.
+12. The final callback deletes the CSV from disk.
 
-`ImportCsvJob` e i job dei chunk appartengono allo stesso Laravel Batch e alla
-stessa queue. Il loader rimane un job pendente del batch mentre aggiunge i
-chunk: le callback finali non possono quindi partire prima che discovery e
-processing siano entrambi conclusi. Redis usa una pop bloccante, così i job
-appena pubblicati vengono assegnati ai worker già in attesa invece di essere
-monopolizzati dal loader.
+`ImportCsvJob` and the chunk jobs belong to the same Laravel Batch and the
+same queue. The loader remains a pending batch job while adding chunks, so
+the final callbacks cannot run until both discovery and processing are
+complete. Redis uses a blocking pop, allowing newly dispatched jobs to be
+assigned to workers that are already waiting rather than being monopolized
+by the loader.
 
-Esempio con un file da 2.500 righe, chunk da 1.000 e quattro worker:
+Example with a 2,500-row file, 1,000-row chunks, and four workers:
 
-| Elemento | Molteplicità | Comportamento |
+| Element | Count | Behavior |
 | --- | ---: | --- |
-| Import/batch | 1 | Coordina stato, errori e cleanup del file. |
-| `ImportCsvJob` | 1 | Scansiona il file e produce tre intervalli. |
-| `ProcessCsvChunkJob` | 3 | Elaborano rispettivamente 1.000, 1.000 e 500 righe. |
-| Worker | 4 | Uno esegue inizialmente il loader; le repliche libere iniziano subito i chunk. |
+| Import/batch | 1 | Coordinates status, errors, and file cleanup. |
+| `ImportCsvJob` | 1 | Scans the file and produces three ranges. |
+| `ProcessCsvChunkJob` | 3 | Process 1,000, 1,000, and 500 rows, respectively. |
+| Worker | 4 | One initially runs the loader; available replicas begin processing chunks immediately. |
 
-Con 10.000 righe dati e chunk da 1.000 vengono invece prodotti esattamente
-dieci `ProcessCsvChunkJob`, oltre al singolo loader. Tutti gli undici job
-appartengono allo stesso batch e vengono pubblicati sulla stessa queue
-`trade-imports`: non esiste una queue per chunk o per worker.
+With 10,000 data rows and a chunk size of 1,000, exactly ten
+`ProcessCsvChunkJob` jobs are produced, in addition to the single loader.
+All eleven jobs belong to the same batch and are dispatched to the same
+`trade-imports` queue: there is no separate queue per chunk or per worker.
 
 ```text
-10.000 righe
-    -> 10 byte range
+10,000 rows
+    -> 10 byte ranges
     -> 10 ProcessCsvChunkJob
     -> 1 queue Redis: trade-imports
-    -> pool di worker concorrenti
+    -> concurrent worker pool
 ```
 
-Ogni worker esegue un solo job alla volta. Quando termina, riserva il prossimo
-job disponibile dalla queue che sta già ascoltando; non cerca una diversa
-“prima coda libera”. Con quattro worker possono essere elaborati al massimo
-quattro chunk contemporaneamente. Durante la discovery uno dei quattro può
-essere ancora occupato dal loader, lasciando inizialmente tre consumer per i
-chunk; conclusa la scansione, anche il loader torna a consumare chunk.
+Each worker executes only one job at a time. When it finishes, it reserves the
+next available job from the queue it is already listening to; it does not look
+for a different "first available queue." With four workers, at most four
+chunks can be processed simultaneously. During discovery, one of the four may
+still be occupied by the loader, initially leaving three consumers for chunks;
+once scanning finishes, the loader worker resumes consuming chunks as well.
 
-Il parallelismo è dinamico: Redis assegna il prossimo job alla prima replica
-libera. Non esiste una relazione fissa tra numero di chunk e numero di worker.
-Il disco Laravel usato per l'import deve essere condiviso tra le repliche e
-restituire stream seekable; il disco `local` incluso nello stack soddisfa
-entrambi i requisiti.
+Parallelism is dynamic: Redis assigns the next job to the first available
+replica. There is no fixed relationship between the number of chunks and the
+number of workers. The Laravel disk used for imports must be shared between
+replicas and provide seekable streams; the `local` disk included in the stack
+satisfies both requirements.
 
-### Idempotenza e retry dei chunk
+### Chunk idempotency and retries
 
-La queue Redis offre una consegna *at least once*: un worker può completare il
-commit MySQL e interrompersi prima di confermare il job. Per evitare che una
-successiva consegna inserisca nuovamente le stesse righe, ogni chunk è
-identificato univocamente da:
+The Redis queue provides *at-least-once* delivery: a worker may complete the
+MySQL commit and stop before acknowledging the job. To prevent a subsequent
+redelivery from inserting the same rows again, each chunk is uniquely
+identified by:
 
 ```text
 import_process_id + start_offset + end_offset
 ```
 
-La relativa riga in `import_chunks` viene creata nella stessa transazione di
-trade, errori e statistiche. Il vincolo univoco nel database
-garantisce che anche due esecuzioni concorrenti dello stesso job possano
-committare il byte range una sola volta. Se la ricevuta esiste già, il job non
-ha bisogno del CSV e salta tutte le scritture applicative.
+The corresponding row in `import_chunks` is created in the same transaction
+as the trades, errors, and statistics. The database's unique constraint
+ensures that even two concurrent executions of the same job can commit the
+byte range only once. If the receipt already exists, the job does not need the
+CSV and skips all application writes.
 
-`import_chunks` contiene già `processed_rows` e `failed_rows` per ogni
-intervallo. È quindi anche la sorgente del progresso live. Questa scelta evita
-che tutti i worker, dopo aver inserito una ricevuta figlia, tentino di
-convertire contemporaneamente il lock condiviso sulla stessa riga padre
-`import_processes` in un lock esclusivo: era un punto di contesa capace di
-produrre deadlock con molti chunk paralleli. La transazione del chunk prevede
-inoltre fino a cinque retry immediati per i deadlock transitori ancora possibili
-sugli aggregati analytics. I tre tentativi del job con backoff restano il
-livello di recupero esterno.
+`import_chunks` already contains `processed_rows` and `failed_rows` for each
+range. It therefore also serves as the source of live progress information.
+This design prevents all workers, after inserting a child receipt, from
+simultaneously attempting to upgrade the shared lock on the same parent
+`import_processes` row to an exclusive lock: this was a contention point that
+could cause deadlocks with many concurrent chunks. The chunk transaction also
+allows up to five immediate retries for transient deadlocks that may still
+occur on analytics aggregates. The three job attempts with backoff remain the
+outer recovery mechanism.
 
-L'invalidazione Redis avviene necessariamente dopo il commit MySQL. La ricevuta
-conserva quindi gli strumenti coinvolti e `cache_invalidated_at`: se il worker
-si interrompe tra commit e invalidazione, il retry completa soltanto questo
-passaggio. Un eventuale doppio incremento della versione cache è innocuo,
-mentre trade e aggregati non vengono mai duplicati.
+Redis invalidation must occur after the MySQL commit. The receipt therefore
+stores the affected instruments and `cache_invalidated_at`: if the worker
+stops between the commit and invalidation, the retry completes only this step.
+A possible double increment of the cache version is harmless, while trades
+and aggregates are never duplicated.
 
-`ProcessCsvChunkJob` consente tre tentativi complessivi, con attese di 5 e 30
-secondi dopo i primi due errori. Un errore di validazione della singola riga non
-attiva il retry: la riga viene salvata in `import_errors` e il chunk prosegue.
-`REDIS_QUEUE_RETRY_AFTER=900` riguarda invece un worker scomparso senza
-rilasciare il job e rimane maggiore del timeout worker di 600 secondi. Dopo il
-fallimento definitivo il batch viene cancellato: il loader smette di produrre
-nuovi chunk e i chunk non ancora iniziati terminano senza scritture. Un chunk
-già committato può invece completare l'eventuale invalidazione cache pendente.
+`ProcessCsvChunkJob` allows three attempts in total, with delays of 5 and 30
+seconds after the first two failures. A validation error on an individual row
+does not trigger a retry: the row is saved in `import_errors` and chunk
+processing continues. `REDIS_QUEUE_RETRY_AFTER=900` instead applies to a worker
+that has disappeared without releasing the job and remains greater than the
+worker timeout of 600 seconds. After a definitive failure, the batch is
+cancelled: the loader stops producing new chunks, and chunks that have not yet
+started exit without performing writes. A chunk that has already been
+committed may still complete any pending cache invalidation.
 
-Gli stati possibili di un import sono quindi:
+The possible import states are therefore:
 
 ```text
 pending -> processing -> completed
@@ -469,236 +466,237 @@ pending -> processing -> completed
                       -> failed
 ```
 
-### Lettura analytics
+### Analytics reads
 
-`GET /api/instruments/{instrument}/stats` segue un percorso ottimizzato per le
-letture:
+`GET /api/instruments/{instrument}/stats` follows an optimized read path:
 
-1. il Form Request valida intervallo e risoluzione;
-2. `InstrumentsStatsAction` genera una chiave deterministica basata su
-   strumento, versione della cache, `from`, `to` e `group_by`;
-3. Redis restituisce la risposta se presente;
-4. in caso di cache miss, `InstrumentsStatsService` interroga
-   `instrument_statistics`, applicando i filtri direttamente in SQL;
-5. il risultato viene trasformato calcolando il VWAP e salvato in cache per
-   dieci minuti.
+1. the Form Request validates the time range and resolution;
+2. `InstrumentsStatsAction` generates a deterministic key based on the
+   instrument, cache version, `from`, `to`, and `group_by`;
+3. Redis returns the response if it is cached;
+4. on a cache miss, `InstrumentsStatsService` queries `instrument_statistics`,
+   applying the filters directly in SQL;
+5. the result is transformed by calculating the VWAP and cached for ten minutes.
 
-Il VWAP è calcolato come:
+VWAP is calculated as:
 
 ```text
 price_volume_sum / total_volume
 ```
 
-## Organizzazione del codice
+## Code organization
 
-| Percorso | Ruolo |
+| Path | Role |
 | --- | --- |
-| `routes/api.php` | Definizione delle route REST. |
-| `app/Http/Controllers/Api` | Adattamento HTTP e costruzione delle risposte JSON. |
-| `app/Http/Requests` | Autorizzazione, validazione e creazione dei DTO. |
-| `app/DTO` | Oggetti immutabili per trasferire filtri validati. |
-| `app/Actions` | Orchestrazione di casi d'uso, batch e cache. |
-| `app/Services` | Logica applicativa riutilizzabile. |
-| `app/Queries` | Costruzione delle query di ricerca. |
-| `app/Jobs` | Loader CSV e processamento dei chunk. |
-| `app/Models` | Modelli Eloquent, cast e relazioni. |
-| `database/migrations` | Schema e indici del database. |
-| `database/seeders` | Dati iniziali idempotenti. |
-| `database/factories` | Generazione dati per test. |
-| `tests/Feature` | Test HTTP, CRUD, analytics e import. |
-| `resources/js/pages/MarketDataDashboard.vue` | Pagina Vue principale e coordinamento dei pannelli. |
-| `resources/js/components` | Pannelli separati per import CSV e analytics. |
-| `resources/js/types` | Contratti TypeScript delle risposte API e dello stato frontend. |
-| `resources/css/pages` | Stili condivisi dalla dashboard. |
+| `routes/api.php` | REST route definitions. |
+| `app/Http/Controllers/Api` | HTTP adaptation and JSON response construction. |
+| `app/Http/Requests` | Authorization, validation, and DTO creation. |
+| `app/DTO` | Immutable objects for transferring validated filters. |
+| `app/Actions` | Orchestration of use cases, batches, and caching. |
+| `app/Services` | Reusable application logic. |
+| `app/Queries` | Construction of search queries. |
+| `app/Jobs` | CSV loader and chunk processing. |
+| `app/Models` | Eloquent models, casts, and relationships. |
+| `database/migrations` | Database schema and indexes. |
+| `database/seeders` | Idempotent initial data. |
+| `database/factories` | Test data generation. |
+| `tests/Feature` | HTTP, CRUD, analytics, and import tests. |
+| `resources/js/pages/MarketDataDashboard.vue` | Main Vue page and panel coordination. |
+| `resources/js/components` | Separate panels for CSV imports and analytics. |
+| `resources/js/types` | TypeScript contracts for API responses and frontend state. |
+| `resources/css/pages` | Shared dashboard styles. |
 
 ## Database
 
-### Tabelle di dominio
+### Domain tables
 
 #### `instruments`
 
-Anagrafica degli strumenti finanziari.
+Master data for financial instruments.
 
-| Campo | Note |
+| Field | Notes |
 | --- | --- |
 | `id` | Primary key. |
-| `symbol` | Ticker univoco. |
-| `name` | Nome descrittivo. |
-| `currency` | Codice valuta. |
+| `symbol` | Unique ticker symbol. |
+| `name` | Descriptive name. |
+| `currency` | Currency code. |
 | timestamp | `created_at`, `updated_at`. |
 
-Indici:
+Indexes:
 
-- unique index su `symbol`;
-- index su `currency`.
+- unique index on `symbol`;
+- index on `currency`.
 
-Il modello `Instrument` espone le relazioni `trades()` e `statistics()`.
+The `Instrument` model exposes the `trades()` and `statistics()` relationships.
 
 #### `trades`
 
-Contiene le righe valide importate dai CSV.
+Contains valid rows imported from CSV files.
 
-| Campo | Note |
+| Field | Notes |
 | --- | --- |
-| `instrument_id` | Foreign key verso `instruments`, cancellazione a cascata. |
+| `instrument_id` | Foreign key referencing `instruments`, with cascading deletion. |
 | `price` | `unsignedBigInteger`. |
 | `quantity` | `unsignedBigInteger`. |
-| `executed_at` | Data e ora di esecuzione. |
+| `executed_at` | Execution date and time. |
 | timestamp | `created_at`, `updated_at`. |
 
-`price` e `quantity` sono interi: il progetto non usa floating point per i dati
-persistiti. Il producer del CSV deve applicare una scala coerente al prezzo, ad
-esempio unità minime della valuta.
+`price` and `quantity` are integers: the project does not use floating-point
+numbers for persisted data. The CSV producer must apply a consistent price
+scale, such as minor currency units.
 
-Indici:
+Indexes:
 
-- composto su `instrument_id, executed_at`, usato nelle query per strumento e
-  periodo;
-- singolo su `executed_at`, utile per scansioni temporali trasversali.
+- composite index on `instrument_id, executed_at`, used for instrument and
+  time-period queries;
+- single-column index on `executed_at`, useful for time-based scans across
+  instruments.
 
 #### `import_processes`
 
-Traccia il ciclo di vita di ogni import:
+Tracks the lifecycle of each import:
 
-- utente opzionale;
-- disco e percorso del CSV;
-- stato;
-- righe totali, elaborate con successo e fallite;
-- timestamp.
+- optional user;
+- CSV disk and path;
+- status;
+- total, successfully processed, and failed rows;
+- timestamps.
 
 #### `import_errors`
 
-Contiene, per ogni riga scartata:
+Contains the following for each rejected row:
 
-- riferimento all'import;
-- numero di riga originale;
-- errori in JSON;
-- dati grezzi in JSON.
+- reference to the import;
+- original row number;
+- errors in JSON;
+- raw data in JSON.
 
-La cancellazione di un `ImportProcess` elimina a cascata i relativi errori.
+Deleting an `ImportProcess` also deletes its associated errors through a
+cascade.
 
 #### `import_chunks`
 
-Conserva le ricevute idempotenti dei byte range completati:
+Stores idempotency receipts for completed byte ranges:
 
-- identità univoca composta da import, offset iniziale e offset finale;
-- prima riga e numero di righe comprese nel chunk;
-- quantità di righe valide e non valide;
-- strumenti per cui invalidare la cache;
-- timestamp di completamento MySQL e invalidazione Redis.
+- unique identity consisting of the import, start offset, and end offset;
+- first row and number of rows included in the chunk;
+- counts of valid and invalid rows;
+- instruments whose cache must be invalidated;
+- MySQL completion and Redis invalidation timestamps.
 
-La ricevuta viene committata atomicamente con i dati del chunk. La cancellazione
-di un `ImportProcess` elimina a cascata anche le relative ricevute.
+The receipt is committed atomically with the chunk data. Deleting an
+`ImportProcess` also deletes its associated receipts through a cascade.
 
 #### `instrument_statistics`
 
-Tabella di aggregazione letta dall'endpoint analytics.
+Aggregation table queried by the analytics endpoint.
 
-La chiave logica è unica su:
+The logical key is unique across:
 
 ```text
 instrument_id + period + resolution
 ```
 
-Le risoluzioni ammesse sono `hour`, `day` e `month`. Per ogni bucket sono
-salvati:
+Supported resolutions are `hour`, `day`, and `month`. For each bucket, the
+following values are stored:
 
-- numero di trade;
-- volume totale;
-- somma `price * volume`;
-- prezzo minimo;
-- prezzo massimo.
+- trade count;
+- total volume;
+- sum of `price * volume`;
+- minimum price;
+- maximum price.
 
-MySQL non offre materialized view native: nel progetto questa tabella svolge il
-ruolo di materializzazione applicativa. `InstrumentStatisticsUpdater` la
-aggiorna all'interno della stessa transazione che inserisce i trade del chunk:
-gli incrementi, i valori minimi e massimi sono gestiti con un upsert atomico,
-quindi più worker possono aggiornare lo stesso bucket senza sovrascriversi.
+MySQL does not provide native materialized views: in this project, the table
+acts as an application-managed materialization. `InstrumentStatisticsUpdater`
+updates it within the same transaction that inserts the chunk's trades:
+increments, minimums, and maximums are handled using an atomic upsert, allowing
+multiple workers to update the same bucket without overwriting each other's
+changes.
 
-### Tabelle infrastrutturali
+### Infrastructure tables
 
-Le migration Laravel creano inoltre:
+Laravel migrations also create:
 
 - `users`, `password_reset_tokens`, `sessions`;
-- `cache`, `cache_locks`, disponibili come fallback;
+- `cache`, `cache_locks`, available as a fallback;
 - `jobs`, `failed_jobs`;
-- `job_batches`, usata da Laravel per coordinare i batch anche quando la queue
-  effettiva è Redis.
+- `job_batches`, used by Laravel to coordinate batches even when the actual
+  queue is Redis.
 
-### Migration, seed e factory
+### Migrations, seeders, and factories
 
-Le migration sono ordinate per rispettare tutte le foreign key e sono
-compatibili sia con MySQL 8.4 sia con SQLite usato dai test.
+Migrations are ordered to respect all foreign keys and are compatible with
+both MySQL 8.4 and the SQLite database used in tests.
 
 ```bash
 docker compose exec app php artisan migrate
 docker compose exec app php artisan migrate:status
 ```
 
-Il seeder principale crea un utente di test e dieci strumenti. I seed sono
-idempotenti e possono essere rilanciati:
+The main seeder creates a test user and ten instruments. Seeding is idempotent
+and can be run again:
 
 ```bash
 docker compose exec app php artisan db:seed
 ```
 
-Per ricreare completamente il database:
+To completely recreate the database:
 
 ```bash
 docker compose exec app php artisan migrate:fresh --seed
 ```
 
-> `migrate:fresh` elimina tutte le tabelle e tutti i dati del database
-> configurato. Non usarlo su un ambiente contenente dati da conservare.
+> `migrate:fresh` deletes all tables and all data in the configured database.
+> Do not use it in an environment containing data that must be retained.
 
-## API REST
+## REST API
 
-Base URL locale:
+Local base URL:
 
 ```text
 http://localhost:8080/api
 ```
 
-Al momento le API non hanno autenticazione. Sono adatte all'ambiente di
-sviluppo/revisione, non a un'esposizione pubblica senza ulteriori controlli.
+The APIs currently do not require authentication. They are suitable for a
+development or review environment, not for public exposure without additional
+controls.
 
-### Endpoint
+### Endpoints
 
-| Metodo | Endpoint | Descrizione | Successo |
+| Method | Endpoint | Description | Success |
 | --- | --- | --- | --- |
-| `GET` | `/instruments` | Lista paginata e filtrabile. | `200` |
-| `POST` | `/instruments` | Crea uno strumento. | `201` |
-| `GET` | `/instruments/{instrument}` | Dettaglio tramite model binding. | `200` |
-| `PUT/PATCH` | `/instruments/{instrument}` | Aggiorna uno strumento. | `200` |
-| `DELETE` | `/instruments/{instrument}` | Elimina strumento e dati correlati. | `204` |
-| `POST` | `/trades/import` | Avvia un import CSV asincrono. | `202` |
-| `GET` | `/trades/demo-csv` | Genera un CSV demo con gli instrument ID correnti. | `200` |
-| `GET` | `/trade-imports/{importProcess}` | Stato, progresso ed errori di un import. | `200` |
-| `GET` | `/instruments/{instrument}/stats` | Legge gli analytics pre-aggregati. | `200` |
+| `GET` | `/instruments` | Paginated, filterable list. | `200` |
+| `POST` | `/instruments` | Creates an instrument. | `201` |
+| `GET` | `/instruments/{instrument}` | Retrieves details through model binding. | `200` |
+| `PUT/PATCH` | `/instruments/{instrument}` | Updates an instrument. | `200` |
+| `DELETE` | `/instruments/{instrument}` | Deletes an instrument and related data. | `204` |
+| `POST` | `/trades/import` | Starts an asynchronous CSV import. | `202` |
+| `GET` | `/trades/demo-csv` | Generates a sample CSV with the current instrument IDs. | `200` |
+| `GET` | `/trade-imports/{importProcess}` | Returns import status, progress, and errors. | `200` |
+| `GET` | `/instruments/{instrument}/stats` | Retrieves pre-aggregated analytics. | `200` |
 
-Gli errori di validazione restituiscono `422`; una risorsa non trovata
-restituisce `404`.
+Validation errors return `422`; a resource that cannot be found returns `404`.
 
-### Ricerca strumenti
+### Searching instruments
 
-Parametri disponibili per `GET /instruments`:
+Available parameters for `GET /instruments`:
 
-| Parametro | Vincoli | Default |
+| Parameter | Constraints | Default |
 | --- | --- | --- |
-| `search` | stringa, massimo 100 caratteri; cerca in `symbol` e `name` | nessuno |
-| `per_page` | intero tra 1 e 100 | `15` |
-| `order_by` | `id`, `symbol`, `name`, `created_at` | ordine DB |
-| `direction` | `asc`, `desc` | `asc` se `order_by` è presente |
+| `search` | string, maximum 100 characters; searches `symbol` and `name` | none |
+| `per_page` | integer between 1 and 100 | `15` |
+| `order_by` | `id`, `symbol`, `name`, `created_at` | database order |
+| `direction` | `asc`, `desc` | `asc` if `order_by` is present |
 
-Esempio:
+Example:
 
 ```bash
 curl "http://localhost:8080/api/instruments?search=Apple&per_page=10&order_by=symbol&direction=asc"
 ```
 
-### Creazione e aggiornamento strumenti
+### Creating and updating instruments
 
-Payload di creazione:
+Creation payload:
 
 ```json
 {
@@ -708,25 +706,24 @@ Payload di creazione:
 }
 ```
 
-`symbol` e `currency` vengono normalizzati in maiuscolo. `symbol` è validato
-come univoco. L'aggiornamento accetta gli stessi campi in modo parziale con
-`PATCH`.
+`symbol` and `currency` are normalized to uppercase. `symbol` is validated for
+uniqueness. Updates accept partial subsets of the same fields with `PATCH`.
 
-### Import trade
+### Trade import
 
-La richiesta è `multipart/form-data` e deve contenere il campo `file`.
+The request is `multipart/form-data` and must contain the `file` field.
 
-Vincoli:
+Constraints:
 
-- estensione/MIME CSV o TXT;
-- dimensione massima predefinita 512 MB;
-- header esatto e nello stesso ordine:
+- CSV or TXT file extension/MIME type;
+- default maximum size of 512 MB;
+- exact header in the same order:
 
 ```csv
 instrument_id,price,quantity,executed_at
 ```
 
-Esempio valido:
+Valid example:
 
 ```csv
 instrument_id,price,quantity,executed_at
@@ -734,13 +731,13 @@ instrument_id,price,quantity,executed_at
 43,18975,10,2026-07-29 10:31:00
 ```
 
-`instrument_id`, `price` e `quantity` devono essere interi positivi e lo
-strumento deve esistere. Una riga invalida non blocca le altre righe dello
-stesso file: viene salvata in `import_errors`. L'ID `43` qui è soltanto un
-esempio: usare sempre uno degli ID restituiti da `GET /api/instruments`, perché
-un ID auto-incrementale non è un identificatore stabile tra database diversi.
+`instrument_id`, `price`, and `quantity` must be positive integers, and the
+instrument must exist. An invalid row does not block the other rows in the
+same file: it is stored in `import_errors`. The ID `43` here is only an example:
+always use one of the IDs returned by `GET /api/instruments`, since an
+auto-incrementing ID is not a stable identifier across different databases.
 
-Esempio di richiesta:
+Example request:
 
 ```bash
 curl -X POST \
@@ -748,7 +745,7 @@ curl -X POST \
   http://localhost:8080/api/trades/import
 ```
 
-Risposta iniziale:
+Initial response:
 
 ```json
 {
@@ -758,8 +755,7 @@ Risposta iniziale:
 }
 ```
 
-Dimensione massima, granularità dei job e parallelismo sono configurabili in
-`.env`:
+Maximum size, job granularity, and parallelism can be configured in `.env`:
 
 ```dotenv
 TRADE_IMPORT_MAX_UPLOAD_SIZE_KB=524288
@@ -769,18 +765,18 @@ TRADE_IMPORT_WORKERS=4
 REDIS_QUEUE_BLOCK_FOR=5
 ```
 
-Nginx e PHP-FPM accettano fino a 512 MB nella configurazione Docker inclusa. Se
-si aumenta ulteriormente il limite Laravel, devono essere adeguati anche
-`client_max_body_size`, `upload_max_filesize` e `post_max_size`.
+Nginx and PHP-FPM accept up to 512 MB in the included Docker configuration.
+If the Laravel limit is increased further, `client_max_body_size`,
+`upload_max_filesize`, and `post_max_size` must also be adjusted.
 
-Il completamento avviene in background. Lo stato è persistito in
-`import_processes` ed è consultabile tramite:
+The import completes in the background. Its status is persisted in
+`import_processes` and can be retrieved through:
 
 ```bash
 curl http://localhost:8080/api/trade-imports/1
 ```
 
-Esempio durante l'elaborazione:
+Example during processing:
 
 ```json
 {
@@ -804,52 +800,52 @@ Esempio durante l'elaborazione:
 }
 ```
 
-Durante la discovery iniziale `total_rows` non è ancora definitivo e
-`progress` può essere `null`; il frontend mostra in quel caso una barra
-indeterminata. L'endpoint restituisce al massimo i primi 25 `ImportError` per
-non trasferire un volume crescente di dati a ogni polling. `errors_truncated`
-segnala la presenza di ulteriori scarti. La tabella della UI non è limitata a
-questa anteprima: recupera gli errori, 20 alla volta, tramite l'endpoint
-paginato dedicato:
+During initial discovery, `total_rows` is not yet final and `progress` may
+be `null`; in this case, the frontend displays an indeterminate progress bar.
+The endpoint returns at most the first 25 `ImportError` records to avoid
+transferring an increasing amount of data with each poll. `errors_truncated`
+indicates whether additional rejected rows exist. The UI table is not limited
+to this preview: it retrieves errors 20 at a time through the dedicated
+paginated endpoint:
 
 ```bash
 curl "http://localhost:8080/api/trade-imports/1/errors?page=1&per_page=20"
 ```
 
-`page` deve essere almeno `1`; `per_page` può variare da `1` a `100`. La
-risposta contiene le righe in `data` e i metadati `current_page`,
-`last_page`, `per_page`, `total`, `from` e `to` in `meta`. Un indice su
-`(import_process_id, row_number, id)` supporta filtro e ordinamento senza
-scansionare gli errori appartenenti agli altri import.
+`page` must be at least `1`; `per_page` can range from `1` to `100`. The
+response contains rows in `data` and the metadata `current_page`, `last_page`,
+`per_page`, `total`, `from`, and `to` in `meta`. An index on
+`(import_process_id, row_number, id)` supports filtering and ordering without
+scanning errors belonging to other imports.
 
-I valori live non vengono letti dai contatori consolidati di
-`import_processes`: una query aggrega `processed_rows`, `failed_rows` e il
-numero di ricevute in `import_chunks`. La riga del processo viene aggiornata una
-sola volta nella callback terminale del batch.
+Live values are not read from the consolidated `import_processes` counters:
+a query aggregates `processed_rows`, `failed_rows`, and the number of receipts
+in `import_chunks`. The process row is updated only once, in the batch's
+terminal callback.
 
-`POST /trades/import` è protetta da rate limit: massimo cinque richieste al
-minuto per client.
+`POST /trades/import` is rate-limited to a maximum of five requests per minute
+per client.
 
 ### Analytics
 
-Parametri di `GET /instruments/{instrument}/stats`:
+Parameters for `GET /instruments/{instrument}/stats`:
 
-| Parametro | Vincoli | Default |
+| Parameter | Constraints | Default |
 | --- | --- | --- |
-| `from` | data o datetime | nessun limite inferiore |
-| `to` | data o datetime, maggiore o uguale a `from` | nessun limite superiore |
+| `from` | date or datetime | no lower bound |
+| `to` | date or datetime, greater than or equal to `from` | no upper bound |
 | `group_by` | `hour`, `day`, `month` | `day` |
 
-Per una data senza orario, `from` rappresenta l'inizio del giorno e `to` la fine
-del giorno.
+For a date without a time component, `from` represents the beginning of the
+day and `to` represents the end of the day.
 
-Esempio:
+Example:
 
 ```bash
 curl "http://localhost:8080/api/instruments/1/stats?from=2026-07-01&to=2026-07-31&group_by=day"
 ```
 
-Esempio di risposta:
+Example response:
 
 ```json
 {
@@ -868,79 +864,81 @@ Esempio di risposta:
 }
 ```
 
-Prima del primo import di uno strumento, `statistics` è un array vuoto. Gli
-import successivi creano o aggiornano automaticamente i bucket interessati.
+Before an instrument's first import, `statistics` is an empty array.
+Subsequent imports automatically create or update the affected buckets.
 
-## Interfaccia web di test
+## Web interface for testing
 
-La home page Vue su <http://localhost:8080> offre un percorso manuale completo,
-volutamente semplice:
+The Vue home page at <http://localhost:8080> provides a complete, deliberately
+simple manual testing workflow:
 
-1. mostra gli ID e i simboli degli strumenti presenti nel database;
-2. accetta un CSV tramite upload multipart;
-3. avvia l'import asincrono;
-4. interroga ogni secondo `GET /api/trade-imports/{id}`;
-5. visualizza stato, percentuale, righe valide, scarti e chunk completati;
-6. mostra in modo paginato le righe registrate in `import_errors`;
-7. aggiorna la dashboard analytics al termine dell'import;
-8. consente di filtrare per strumento, `from`, `to` e raggruppamento
-   `hour`, `day` o `month`.
+1. displays the IDs and symbols of instruments present in the database;
+2. accepts a CSV file through a multipart upload;
+3. starts the asynchronous import;
+4. polls `GET /api/trade-imports/{id}` every second;
+5. displays status, percentage, valid rows, rejected rows, and completed chunks;
+6. displays rows recorded in `import_errors` with pagination;
+7. refreshes the analytics dashboard when the import completes;
+8. allows filtering by instrument, `from`, `to`, and `hour`, `day`, or `month`
+   grouping.
 
-Il link **Scarica CSV demo** chiama:
+The **Download demo CSV** link (labeled **Scarica CSV demo** in the Italian
+interface) calls:
 
 ```text
 GET /api/trades/demo-csv
 ```
 
-Il file viene generato al momento usando gli instrument ID effettivamente
-presenti nel database. Non assume quindi che gli ID del seeder siano `1–10`:
-continua a funzionare anche dopo precedenti inserimenti, cancellazioni o
-reseeding. Il dataset contiene 100.000 trade e produce 100 chunk con la
-configurazione predefinita. Include intenzionalmente:
+The file is generated on demand using the instrument IDs actually present in
+the database. It therefore does not assume that the seeder IDs are `1–10`:
+it continues to work after previous insertions, deletions, or reseeding.
+The dataset contains 100,000 trades and produces 100 chunks with the default
+configuration. It intentionally includes:
 
-- 100 occorrenze di un ID immediatamente successivo al massimo ID esistente;
-- 66 quantità negative.
+- 100 occurrences of an ID immediately following the highest existing ID;
+- 66 negative quantities.
 
-L'import deve quindi terminare come `completed_with_errors`, conservando i trade
-validi e mostrando 166 scarti nella UI. Con un chunk size di 1.000 il risultato
-atteso è 99.834 trade validi in 100 ricevute `import_chunks`.
+The import must therefore finish with status `completed_with_errors`, retaining
+valid trades and displaying 166 rejected rows in the UI. With a chunk size of
+1,000, the expected result is 99,834 valid trades across 100 `import_chunks`
+receipts.
 
-Per produrre una copia locale con gli stessi criteri:
+To generate a local copy using the same criteria:
 
 ```bash
 docker compose exec app php scripts/generate-trades-demo.php \
   public/samples/trades-demo.csv 100000
 ```
 
-Anche lo script interroga il database corrente. Il file generato è escluso da
-Git perché è riproducibile e pesa diversi megabyte.
+The script also queries the current database. The generated file is excluded
+from Git because it is reproducible and is several megabytes in size.
 
-## Ambiente Docker
+## Docker environment
 
-### Porte esposte
+### Exposed ports
 
-| Porta host | Servizio | Uso |
+| Host port | Service | Purpose |
 | --- | --- | --- |
-| `8080` | Nginx | Applicazione e API |
-| `5173` | Node/Vite | HMR e asset in sviluppo |
+| `8080` | Nginx | Application and API |
+| `5173` | Node/Vite | HMR and development assets |
 
-MySQL, Redis e PHP-FPM sono raggiungibili soltanto dalla rete Docker.
+MySQL, Redis, and PHP-FPM are accessible only from the Docker network.
 
-### Volumi
+### Volumes
 
-| Volume | Contenuto |
+| Volume | Contents |
 | --- | --- |
-| `mysql_data` | Dati MySQL persistenti |
-| `redis_data` | Persistenza Redis/AOF |
-| `vendor_data` | Dipendenze Composer condivise da app e worker |
-| `node_modules_data` | Dipendenze npm del container Node |
+| `mysql_data` | Persistent MySQL data |
+| `redis_data` | Redis/AOF persistence |
+| `vendor_data` | Composer dependencies shared by app and workers |
+| `node_modules_data` | npm dependencies for the Node container |
 
-Il repository è bind-mounted in `/var/www`, quindi le modifiche locali sono
-immediatamente visibili ai container.
+The repository is bind-mounted at `/var/www`, so local changes are immediately
+visible to the containers.
 
-### Variabili principali
+### Main environment variables
 
-Il template completo è in `.env.example`. Le variabili fondamentali sono:
+The complete template is available in `.env.example`. The key variables are:
 
 ```dotenv
 APP_URL=http://localhost:8080
@@ -965,66 +963,66 @@ TRADE_IMPORT_CHUNK_SIZE=1000
 TRADE_IMPORT_MAX_UPLOAD_SIZE_KB=524288
 ```
 
-`TRADE_IMPORT_WORKERS` determina il numero iniziale di repliche Compose.
-`REDIS_QUEUE_BLOCK_FOR` abilita una pop Redis bloccante e favorisce la
-distribuzione immediata dei chunk tra le repliche. Le credenziali incluse sono
-esclusivamente per lo sviluppo locale.
+`TRADE_IMPORT_WORKERS` determines the initial number of Compose replicas.
+`REDIS_QUEUE_BLOCK_FOR` enables a blocking Redis pop and promotes immediate
+chunk distribution across replicas. The included credentials are intended
+exclusively for local development.
 
-### Comandi operativi
+### Operational commands
 
 ```bash
-# Stato dei servizi
+# Service status
 docker compose ps
 
-# Log completi
+# Full logs
 docker compose logs -f
 
-# Log del worker CSV
+# CSV worker logs
 docker compose logs -f worker
 
-# Stato delle repliche worker
+# Worker replica status
 docker compose ps worker
 
-# Scala temporaneamente il pool, per esempio a otto repliche
+# Temporarily scale the pool, for example to eight replicas
 docker compose up -d --scale worker=8
 
-# Riavvio dei worker dopo modifiche ai job
+# Restart workers after job changes
 docker compose exec app php artisan queue:restart
 
-# Elenco route
+# List routes
 docker compose exec app php artisan route:list
 
-# Arresto senza eliminare i dati
+# Stop without deleting data
 docker compose stop
 
-# Rimozione dei container, mantenendo i volumi
+# Remove containers while retaining volumes
 docker compose down
 ```
 
-Per eliminare anche MySQL, Redis e le dipendenze installate nei volumi:
+To also remove MySQL, Redis, and the dependencies installed in the volumes:
 
 ```bash
 docker compose down -v
 ```
 
-> Questo comando elimina definitivamente i dati locali persistenti.
+> This command permanently deletes persistent local data.
 
-## Verifica manuale
+## Manual verification
 
-### Tramite interfaccia
+### Through the web interface
 
-1. apri <http://localhost:8080>;
-2. controlla gli instrument ID mostrati;
-3. scarica il CSV demo oppure selezionane uno proprio;
-4. premi **Avvia import**;
-5. osserva polling, barra di avanzamento, contatori ed eventuali scarti;
-6. seleziona uno strumento e applica i filtri della sezione Analytics.
+1. open <http://localhost:8080>;
+2. check the displayed instrument IDs;
+3. download the demo CSV or select your own;
+4. click **Start import** (labeled **Avvia import** in the Italian interface);
+5. observe polling, the progress bar, counters, and any rejected rows;
+6. select an instrument and apply the filters in the Analytics section.
 
-### Tramite CLI
+### Through the CLI
 
-#### 1. Crea un CSV
+#### 1. Create a CSV file
 
-Prima recupera un ID realmente esistente:
+First retrieve an existing instrument ID:
 
 ```bash
 curl 'http://localhost:8080/api/instruments?per_page=1'
@@ -1038,9 +1036,9 @@ instrument_id,price,quantity,executed_at
 CSV
 ```
 
-Sostituisci `43` con l'ID ottenuto dalla prima chiamata.
+Replace `43` with the ID obtained from the first request.
 
-#### 2. Avvia l'import
+#### 2. Start the import
 
 ```bash
 curl -X POST \
@@ -1048,9 +1046,9 @@ curl -X POST \
   http://localhost:8080/api/trades/import
 ```
 
-La risposta deve essere `202` con un ID import.
+The response must be `202` with an import ID.
 
-#### 3. Interroga lo stato e osserva il pool di worker
+#### 3. Poll the status and observe the worker pool
 
 ```bash
 curl http://localhost:8080/api/trade-imports/1
@@ -1060,11 +1058,11 @@ curl http://localhost:8080/api/trade-imports/1
 docker compose logs --tail=50 worker
 ```
 
-Devono apparire `ImportCsvJob` e almeno un `ProcessCsvChunkJob` completati. Con
-un file più grande di un chunk, i job possono apparire nei log di repliche
-diverse.
+`ImportCsvJob` and at least one `ProcessCsvChunkJob` should appear as completed.
+With a file larger than a single chunk, jobs may appear in the logs of
+multiple replicas.
 
-#### 4. Verifica il database
+#### 4. Verify the database
 
 ```bash
 docker compose exec mysql \
@@ -1072,60 +1070,60 @@ docker compose exec mysql \
   -e "SELECT COUNT(*) AS trades FROM trades; SELECT id,status,total_rows,processed_rows,failed_rows FROM import_processes ORDER BY id DESC LIMIT 1;"
 ```
 
-## Testing e quality gate
+## Testing and quality gates
 
 ### Backend
 
-Il comando principale è:
+The main command is:
 
 ```bash
 docker compose exec app composer test
 ```
 
-Esegue, in ordine:
+It runs the following in order:
 
-1. pulizia della config cache;
-2. Laravel Pint in modalità check;
-3. PHPStan/Larastan livello 7 con memory limit dedicato;
-4. suite Pest.
+1. clears the configuration cache;
+2. runs Laravel Pint in check mode;
+3. runs PHPStan/Larastan at level 7 with a dedicated memory limit;
+4. runs the Pest test suite.
 
-La suite Feature impone la connessione SQLite `:memory:` direttamente nel
-`TestCase`, oltre alla configurazione di `phpunit.xml`. Questo impedisce che
-`RefreshDatabase` possa modificare MySQL anche quando il container espone
-variabili `DB_*`.
+The Feature test suite enforces the SQLite `:memory:` connection directly in
+`TestCase`, in addition to the configuration in `phpunit.xml`. This prevents
+`RefreshDatabase` from modifying MySQL even when the container exposes `DB_*`
+variables.
 
-Copertura funzionale attuale:
+Current functional coverage:
 
-- isolamento effettivo del database di test;
+- effective isolation of the test database;
 - home page;
-- paginazione e ricerca strumenti;
-- CRUD e route model binding;
-- simboli duplicati e normalizzazione;
-- analytics, filtri temporali e risoluzioni;
-- limite superiore date-only inclusivo;
-- import CSV con righe valide e non valide;
-- endpoint di polling con progresso parziale, contatori e anteprima errori;
-- aggregazione live del progresso dalle ricevute, senza aggiornamenti
-  concorrenti della riga padre `import_processes`;
-- generazione del CSV demo dagli instrument ID realmente presenti;
-- attraversamento lazy oltre il confine di un singolo chunk;
-- lettura dei chunk tramite byte range, mantenendo i numeri di riga anche in
-  presenza di righe vuote;
-- idempotenza di una riconsegna successiva al commit, anche quando il CSV è già
-  stato eliminato;
-- recupero della sola invalidazione cache dopo un'interruzione post-commit;
-- aggregazione incrementale `hour`, `day` e `month`;
-- invalidazione della cache analytics dopo ogni chunk;
-- persistenza degli errori;
-- completamento del batch e rimozione del file;
-- rifiuto di header CSV errati.
+- instrument pagination and search;
+- CRUD and route model binding;
+- duplicate symbols and normalization;
+- analytics, time filters, and resolutions;
+- inclusive date-only upper bound;
+- CSV imports with valid and invalid rows;
+- polling endpoint with partial progress, counters, and error preview;
+- live progress aggregation from receipts, without concurrent updates to the
+  parent `import_processes` row;
+- generation of the demo CSV using instrument IDs actually present in the database;
+- lazy iteration beyond the boundary of a single chunk;
+- chunk reading using byte ranges, preserving row numbers even when empty
+  rows are present;
+- idempotency of redelivery after commit, even when the CSV has already been
+  deleted;
+- recovery of cache invalidation alone after a post-commit interruption;
+- incremental aggregation at `hour`, `day`, and `month` resolutions;
+- analytics cache invalidation after each chunk;
+- error persistence;
+- batch completion and file removal;
+- rejection of incorrect CSV headers.
 
-Stato verificato:
+Verified results:
 
 ```text
-20 test passati
-145 asserzioni
-PHPStan livello 7: 0 errori
+20 tests passed
+145 assertions
+PHPStan level 7: 0 errors
 Pint: pass
 ```
 
@@ -1138,146 +1136,147 @@ docker compose exec node npm run types:check
 docker compose exec node npm run build
 ```
 
-Stato verificato:
+Verified results:
 
 ```text
 ESLint: pass
 Prettier: pass
 Vue/TypeScript: pass
-Build Vite: pass
+Vite build: pass
 ```
 
-Sono stati verificati inoltre:
+The following checks have also been performed:
 
 - `composer validate --strict`;
-- sintassi PHP 8.4;
+- PHP 8.4 syntax;
 - `docker compose config`;
-- migration completate su MySQL 8.4 reale;
-- health endpoint HTTP `200`;
-- import reale di 10.000 trade attraverso Nginx, Redis e un pool di quattro
-  worker, con chunk distribuiti tra tutte le repliche, fino al bulk insert
-  MySQL, all'upsert incrementale degli aggregati, all'invalidazione della cache
-  e alla cancellazione del file temporaneo;
-- import concorrente di 100.000 righe in 100 chunk con quattro worker:
-  `99.834` trade, `166` scarti, contatori consolidati e nessun nuovo deadlock o
-  `failed_job`;
-- riconsegna manuale dello stesso chunk su MySQL reale dopo il cleanup del CSV:
-  ricevuta, trade, errori, contatori e aggregati sono rimasti invariati;
-- smoke test della UI attraverso Nginx: upload multipart, polling fino a
-  `completed_with_errors`, anteprima dello scarto e query analytics con risultato
-  verificato. I dati temporanei sono stati rimossi al termine.
+- migrations completed on a real MySQL 8.4 instance;
+- health endpoint returning HTTP `200`;
+- actual import of 10,000 trades through Nginx, Redis, and a pool of four
+  workers, with chunks distributed across all replicas, through to MySQL bulk
+  inserts, incremental aggregate upserts, cache invalidation, and temporary
+  file deletion;
+- concurrent import of 100,000 rows in 100 chunks with four workers:
+  `99,834` trades, `166` rejected rows, consolidated counters, and no new
+  deadlocks or `failed_job` records;
+- manual redelivery of the same chunk on a real MySQL instance after CSV
+  cleanup: the receipt, trades, errors, counters, and aggregates remained
+  unchanged;
+- UI smoke test through Nginx: multipart upload, polling until
+  `completed_with_errors`, preview of a rejected row, and an analytics query
+  with a verified result. Temporary data was removed afterward.
 
-## Benchmark minimale
+## Minimal benchmark
 
-È stata eseguita una prova locale indicativa per verificare l'effetto del
-parallelismo, mantenendo costanti CSV, chunk size e database. Il dataset
-contiene 100.000 righe, suddivise in 100 chunk da 1.000; ogni esecuzione parte da
-un database MySQL 8.4 pulito e da worker già avviati e in attesa sulla coda.
-Tutte le prove terminano con 99.834 trade validi, 166 scarti e nessun job
-fallito.
+An indicative local benchmark was performed to evaluate the effect of
+parallelism while keeping the CSV file, chunk size, and database constant.
+The dataset contains 100,000 rows, divided into 100 chunks of 1,000 rows;
+each run starts with a clean MySQL 8.4 database and workers already running
+and waiting on the queue. All runs finish with 99,834 valid trades, 166
+rejected rows, and no failed jobs.
 
-| Worker concorrenti | Tempo end-to-end | Accelerazione rispetto a 1 worker |
+| Concurrent workers | End-to-end time | Speedup relative to 1 worker |
 | ---: | ---: | ---: |
-| 1 | 9,365 s | 1,00× |
-| 2 | 10,394 s | 0,90× |
-| 4 | 10,279 s | 0,91× |
-| 8 | 12,360 s | 0,76× |
+| 1 | 9.365 s | 1.00× |
+| 2 | 10.394 s | 0.90× |
+| 4 | 10.279 s | 0.91× |
+| 8 | 12.360 s | 0.76× |
 
-Il numero dei job non cambia: sono sempre 100 chunk job più il loader. Varia
-soltanto il numero di worker che può elaborarli contemporaneamente. In questa
-esecuzione locale, aumentare il pool non produce benefici e con otto worker il
-tempo peggiora di circa il 32%. Più processi producono infatti più transazioni,
-connessioni e upsert concorrenti sulle stesse tabelle e, spesso, sugli stessi
-bucket analytics: MySQL può diventare il collo di bottiglia prima che la
-capacità dei worker possa crescere linearmente.
+The number of jobs does not change: there are always 100 chunk jobs plus the
+loader. Only the number of workers available to process them concurrently
+varies. In this local test, increasing the pool size provides no benefit,
+and with eight workers the execution time increases by approximately 32%.
+More processes result in more concurrent transactions, connections, and
+upserts on the same tables and often on the same analytics buckets: MySQL can
+become the bottleneck before worker capacity can scale linearly.
 
-È stato misurato anche il solo accesso SQL, escludendo HTTP e cache Redis. Dopo
-un'esecuzione di riscaldamento, la query giornaliera sulla tabella
-`instrument_statistics` ha richiesto una mediana di circa **1 ms**, contro
-circa **17 ms** per calcolare gli stessi aggregati direttamente da `trades`.
-Il piano della seconda query utilizza l'indice
-`(instrument_id, executed_at)`, ma richiede anche tabella temporanea e
-ordinamento per il `GROUP BY`; leggere bucket già calcolati evita questo lavoro.
+SQL access alone was also measured, excluding HTTP and the Redis cache.
+After a warm-up run, the daily query against `instrument_statistics` took a
+median of approximately **1 ms**, compared with approximately **17 ms** to
+calculate the same aggregates directly from `trades`. The execution plan for
+the latter query uses the `(instrument_id, executed_at)` index, but also
+requires a temporary table and sorting for the `GROUP BY`; reading
+precomputed buckets avoids this work.
 
-I valori derivano da una singola prova per configurazione sullo stesso ambiente
-Docker e non costituiscono un capacity test. Servono a evidenziare due criteri:
-il numero di worker deve essere determinato tramite misure e non aumentato
-indefinitamente; la tabella aggregata è utile per mantenere prevedibile la
-latenza delle letture analytics.
+These figures are based on a single run per configuration in the same Docker
+environment and do not constitute a capacity test. They illustrate two
+principles: the number of workers should be determined through measurements
+rather than increased indefinitely; the aggregation table helps keep
+analytics read latency predictable.
 
-Questo risultato non rende superflua l'architettura a code. Queue e chunk
-mantengono la richiesta HTTP asincrona, limitano l'uso di memoria, isolano retry
-ed errori e permettono di misurare l'avanzamento. Redis svolge inoltre una
-funzione di *backpressure*: può accumulare i chunk mentre un pool limitato di
-worker alimenta MySQL alla velocità che il database riesce a sostenere.
+This result does not make the queue-based architecture redundant. Queues and
+chunks keep HTTP requests asynchronous, limit memory usage, isolate retries
+and errors, and make progress measurable. Redis also provides
+*backpressure*: it can accumulate chunks while a limited worker pool feeds
+MySQL at a rate the database can sustain.
 
-La contesa osservata dipende anche dal dataset: più chunk aggiornano in
-parallelo gli stessi strumenti e bucket `hour`, `day` e `month`. Il parallelismo
-è quindi una capacità da dimensionare fino al punto di saturazione, non un
-obiettivo da aumentare senza limiti. Se servisse più throughput, una possibile
-evoluzione sarebbe lasciare ai chunk l'inserimento dei trade e dei delta
-analytics, consolidando questi ultimi con un job finale o in micro-batch per
-ridurre gli upsert concorrenti sugli stessi bucket.
+The observed contention also depends on the dataset: multiple chunks update
+the same instruments and `hour`, `day`, and `month` buckets concurrently.
+Parallelism is therefore a capacity that should be tuned up to the point of
+saturation, not an objective to maximize without limits. If higher throughput
+were required, one possible improvement would be to let chunks insert trades
+and analytics deltas, consolidating the latter through a final job or in
+micro-batches to reduce concurrent upserts on the same buckets.
 
-## Ruolo dell'intelligenza artificiale
+## Role of artificial intelligence
 
-L'intelligenza artificiale è stata utilizzata come strumento di supporto allo
-sviluppo e alla revisione del progetto, in particolare per:
+Artificial intelligence was used as a supporting tool for project development
+and review, particularly to:
 
-- individuare e correggere bug, incoerenze e problemi di tipizzazione o
-  configurazione;
-- produrre e organizzare la documentazione tecnica;
-- effettuare un'overview finale del codice, verificando la coerenza tra
-  controller, Action, Service, Job, modelli, migration e infrastruttura Docker;
-- progettare, integrare ed eseguire test automatici e controlli statici;
-- verificare il flusso end-to-end dell'import CSV attraverso Nginx, Laravel,
-  Redis, worker e MySQL.
+- identify and fix bugs, inconsistencies, and typing or configuration issues;
+- produce and organize the technical documentation;
+- conduct a final code review, checking consistency across controllers,
+  Actions, Services, Jobs, models, migrations, and Docker infrastructure;
+- design, integrate, and run automated tests and static checks;
+- verify the end-to-end CSV import workflow through Nginx, Laravel, Redis,
+  workers, and MySQL.
 
-Per l'interfaccia Vue, il perimetro dichiarato come realizzato con
-l'intelligenza artificiale comprende markup HTML e styling CSS. Resta esclusa
-da tale attribuzione la logica applicativa contenuta nel blocco
-`<script setup>`—upload, chiamate REST, polling, gestione dello stato e filtri
-analytics—che costituisce codice applicativo da comprendere, verificare e
-mantenere direttamente.
+For the Vue interface, the scope explicitly attributed to artificial
+intelligence includes HTML markup and CSS styling. This attribution excludes
+the application logic contained in the `<script setup>` block—uploads, REST
+calls, polling, state management, and analytics filters—which constitutes
+application code that must be understood, verified, and maintained directly.
 
-Il contributo dell'AI non è stato considerato una validazione sufficiente di per
-sé: le modifiche suggerite sono state controllate tramite test ripetibili,
-analisi statica, linting, build frontend e verifiche reali sull'ambiente Docker.
-Le decisioni architetturali e l'approvazione finale delle modifiche restano
-responsabilità dello sviluppatore.
+AI contributions were not considered sufficient validation in themselves:
+suggested changes were checked through repeatable tests, static analysis,
+linting, frontend builds, and actual verification in the Docker environment.
+Architectural decisions and final approval of changes remain the developer's
+responsibility.
 
-## Limiti attuali
+## Current limitations
 
-- Osservabilità e metriche delle code non sono ancora implementate.
-- Le API non richiedono autenticazione.
-- Docker Compose è configurato per sviluppo/revisione, con credenziali locali e
-  debug abilitato; non rappresenta direttamente una configurazione production.
+- Queue observability and metrics have not yet been implemented.
+- The APIs do not require authentication.
+- Docker Compose is configured for development and review, with local
+  credentials and debugging enabled; it is not directly a production-ready
+  configuration.
 
-## Miglioramenti futuri
+## Future improvements
 
-### Supervisione delle code con Laravel Horizon
+### Queue supervision with Laravel Horizon
 
-L'evoluzione operativa principale sarebbe l'introduzione di
-[Laravel Horizon](https://laravel.com/docs/13.x/horizon), non inclusa nella
-consegna corrente. Redis, job, batch e garanzie applicative resterebbero
-invariati; Horizon sostituirebbe l'avvio diretto di `queue:work` con supervisor
-configurati in `config/horizon.php` e con il comando `php artisan horizon`.
+The main operational improvement would be the introduction of
+[Laravel Horizon](https://laravel.com/docs/13.x/horizon), which is not included
+in the current deliverable. Redis, jobs, batches, and application-level
+guarantees would remain unchanged; Horizon would replace the direct execution
+of `queue:work` with supervisors configured in `config/horizon.php` and the
+`php artisan horizon` command.
 
-Per una commissione, il vantaggio rilevante non è soltanto la dashboard:
-Horizon rende osservabili throughput, runtime, tempi di attesa e fallimenti,
-mantiene attivi i processi e può distribuire un numero limitato di worker tra
-più code in base al carico. Separando in futuro la discovery del CSV dai chunk,
-si potrebbe assegnare un supervisor piccolo e stabile al loader e un pool
-bilanciato ai chunk.
+For a review committee, the relevant advantage is not just the dashboard:
+Horizon makes throughput, execution times, waiting times, and failures
+observable, keeps processes running, and can distribute a limited number of
+workers across multiple queues according to load. By separating CSV discovery
+from chunk processing in the future, a small, stable supervisor could be
+assigned to the loader and a balanced pool to the chunks.
 
-Horizon non risolverebbe però idempotenza, deadlock, contesa sui bucket o
-saturazione delle connessioni MySQL. Il benchmark precedente mostra perché
-`maxProcesses` dovrebbe avere un limite ricavato da misure reali: l'autoscaling
-dei worker non equivale all'autoscaling del database. Andrebbero inoltre
-mantenuti coerenti i timeout attuali, configurando il timeout Horizon sopra
-quello del job di 600 secondi ma sotto `REDIS_QUEUE_RETRY_AFTER=900`, per evitare
-riconsegne premature.
+Horizon would not, however, resolve idempotency, deadlocks, bucket contention,
+or MySQL connection saturation. The preceding benchmark shows why
+`maxProcesses` should have a limit derived from actual measurements: worker
+autoscaling is not equivalent to database autoscaling. The existing timeouts
+should also remain consistent, with Horizon's timeout configured above the
+job timeout of 600 seconds but below `REDIS_QUEUE_RETRY_AFTER=900` to avoid
+premature redelivery.
 
-Ulteriori passi naturali sarebbero un benchmark ripetuto su hardware stabile,
-metriche MySQL durante gli import, autenticazione delle API e una verifica
-dell'indice analytics nell'ordine `(instrument_id, resolution, period)`.
+Further natural steps would include repeated benchmarking on stable hardware,
+MySQL metrics during imports, API authentication, and verification of the
+analytics index with the column order `(instrument_id, resolution, period)`.
